@@ -52,6 +52,11 @@ export class ApiError extends Error {
 
 type SessionResponse = { token: string; me: User; league: League; id?: string };
 
+/** Authenticated JSON request to the API (also used by the Training Center). */
+export async function apiRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return (await request(method, path, body)) as T;
+}
+
 async function request(method: string, path: string, body?: unknown): Promise<SessionResponse> {
   const token = currentToken();
   let response: Response;
