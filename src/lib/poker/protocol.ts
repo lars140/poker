@@ -27,6 +27,49 @@ export interface RoomSummary {
   updatedAt: number;
 }
 
+// --- friends & invitations ---------------------------------------------------------------
+
+export interface Person {
+  uid: string;
+  name: string;
+}
+
+export interface Friend extends Person {
+  since: number;
+}
+
+export interface FriendRequest extends Person {
+  at: number;
+}
+
+export interface Invite {
+  id: string;
+  from: Person;
+  roomId: string;
+  roomName: string;
+  variant: VariantId;
+  /** Table code, so the invitee can also share or re-enter it. */
+  code: string;
+  at: number;
+  expiresAt: number;
+}
+
+export interface SocialState {
+  friends: Friend[];
+  incoming: FriendRequest[];
+  outgoing: FriendRequest[];
+  invites: Invite[];
+}
+
+/** Sent over a user's hub socket whenever anything about their friends or invitations changes. */
+export type HubMessage = { type: "social"; state: SocialState };
+
+export const INVITE_TTL_MS = 10 * 60_000;
+/** Alphabet without 0/O/1/I so codes can be read out loud. */
+export const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const CODE_LENGTH = 6;
+export const normalizeCode = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, CODE_LENGTH);
+
 export type ClientMessage =
   | { type: "sit"; seat?: number }
   | { type: "leave" }
@@ -60,6 +103,8 @@ export type ServerMessage =
       /** Seats whose player is disconnected (seat is held). */
       disconnected: number[];
       roomName: string;
+      /** Code others can use to join this table. */
+      code: string | null;
     }
   | { type: "chat"; lines: ChatLine[] }
   | { type: "error"; message: string }

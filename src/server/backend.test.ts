@@ -27,6 +27,22 @@ const league = (res: ApiResponse) => (res.body as Body).league as League;
 const error = (res: ApiResponse) => (res.body as Body).error as string;
 const EVENT = { title: "Friday", startsAt: "2099-01-01T18:00:00.000Z" };
 
+describe("username lookup (friends)", () => {
+  it("resolves a username for logged-in users only and reveals nothing else", async () => {
+    const t = create();
+    const anna = await t.register("anna");
+    const ben = await t.register("Ben");
+    expect((await t.call("POST", "/api/lookup", { username: "ben" })).status).toBe(401);
+    const found = await t.call("POST", "/api/lookup", { username: " @BEN " }, anna.token);
+    expect(found.status).toBe(200);
+    expect(found.body).toEqual({ id: ben.id, username: "Ben", displayName: undefined });
+    expect(JSON.stringify(found.body)).not.toMatch(/hash|salt|password|token/i);
+    expect((await t.call("POST", "/api/lookup", { username: "nobody" }, anna.token)).status).toBe(404);
+    expect((await t.call("POST", "/api/lookup", { username: "" }, anna.token)).status).toBe(404);
+    expect((await t.call("POST", "/api/lookup", { nope: 1 }, anna.token)).status).toBe(400);
+  });
+});
+
 describe("accounts and login", () => {
   it("registers, logs in and returns only what the user may see", async () => {
     const t = create();

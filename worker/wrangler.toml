@@ -13,9 +13,22 @@ class_name = "TableRoom"
 name = "LOBBY"
 class_name = "Lobby"
 
+# One per user: friends, invitations, push subscriptions, live notification socket.
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "UserHub"
+
 # SQLite-backed Durable Objects are available on the Workers free plan.
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["TableRoom", "Lobby"]
 
-# Secret (not stored here): npx wrangler secret put TRAINING_SECRET --config worker/wrangler.toml
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["UserHub"]
+
+[vars]
+# Contact URL sent to push services with each notification (RFC 8292 "sub"). The site address, not a personal address.
+VAPID_SUBJECT = "https://poker-4tk.pages.dev"
+VAPID_PUBLIC_KEY = "BDE1eK8UUMZ5u3L_3tmorM0KQfppOZ_KsBlAPEMJtE_txMuUSbd6al0UIMVCj_Zjx9KJFYJ9XO-1sBxjfc2yl2s"
+# Secrets (not stored here): TRAINING_SECRET, VAPID_PRIVATE_JWK  ->  npx wrangler secret put <NAME> --config worker/wrangler.toml

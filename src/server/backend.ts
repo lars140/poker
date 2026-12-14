@@ -147,6 +147,7 @@ export class Backend {
         case "POST /api/logout": response = await this.logout(doc, request.token); break;
         case "GET /api/state": response = await this.state(doc, request.token); break;
         case "GET /api/whoami": response = await this.whoami(doc, request.token); break;
+        case "POST /api/lookup": response = await this.lookup(doc, request.token, request.body); break;
         case "POST /api/action": response = await this.runAction(doc, request.token, request.body); break;
         default: throw new HttpError(404, "Not found.");
       }
@@ -241,6 +242,17 @@ export class Backend {
   /** Identity only (no league data). Used by the Training Center to authenticate live tables. */
   private async whoami(doc: Doc, token: string | undefined): Promise<ApiResponse> {
     const user = await this.authenticate(doc, token);
+    return { status: 200, body: { id: user.id, username: user.username, displayName: user.displayName } };
+  }
+
+  /** Resolves a username to an account id and display name (to add friends in the Training Center). Nothing else is revealed. */
+  private async lookup(doc: Doc, token: string | undefined, body: unknown): Promise<ApiResponse> {
+    await this.authenticate(doc, token);
+    const input = z.object({ username: z.string().max(100) }).safeParse(body);
+    if (!input.success) throw new HttpError(400, "Invalid request.");
+    const key = input.data.username.trim().replace(/^@/, "").toLowerCase();
+    const user = key ? doc.league.users.find((u) => u.username.toLowerCase() === key) : undefined;
+    if (!user) throw new HttpError(404, "No account with that username.");
     return { status: 200, body: { id: user.id, username: user.username, displayName: user.displayName } };
   }
 

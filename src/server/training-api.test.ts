@@ -25,17 +25,21 @@ function setup(overrides: Partial<TrainingEnv> = {}) {
     ...overrides,
   };
   let whoamiCalls = 0;
-  const whoami = async (token: string | undefined) => (whoamiCalls++, token === "good" ? { id: "u1", name: "Ann" } : null);
+  const lookups: string[] = [];
+  const accounts = {
+    whoami: async (token: string | undefined) => (whoamiCalls++, token === "good" ? { id: "u1", name: "Ann" } : null),
+    lookup: async (token: string | undefined, username: string) => (lookups.push(username), token === "good" && username.toLowerCase() === "ben" ? { id: "u2", name: "Ben" } : null),
+  };
   const call = (method: string, path: string, init: RequestInit & { token?: string; pass?: string; at?: number } = {}) =>
     handleTraining(
       new Request(`https://poker.test${path}`, {
         method, body: init.body,
         headers: { ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}), ...(init.pass ? { "X-Training-Pass": init.pass } : {}), ...(init.headers as object) },
       }),
-      env, whoami, init.at ?? NOW, cache,
+      env, accounts, init.at ?? NOW, cache,
     );
   const pass = async () => ((await (await call("POST", "/api/training/session", { token: "good" })).json()) as { pass: string }).pass;
-  return { env, calls, call, pass, whoamiCalls: () => whoamiCalls };
+  return { env, calls, call, pass, whoamiCalls: () => whoamiCalls, lookups };
 }
 
 describe("training API", () => {
@@ -104,6 +108,59 @@ describe("training API", () => {
   it("answers 503 when the worker is not deployed", async () => {
     const t = setup({ TRAINING: undefined });
     expect((await t.call("POST", "/api/training/session", { token: "good" })).status).toBe(503);
+  });
+
+  it("resolves friend usernames on the server, so a client can never name an account id itself", async () => {
+    const t = setup();
+    const pass = await t.pass();
+    const res = await t.call("POST", "/api/training/friends/request", { pass, token: "good", body: JSON.stringify({ username: "BEN", uid: "evil-id", name: "Hacker" }) });
+    expect(res.status).toBe(200);
+    expect(t.lookups).toEqual(["BEN"]);
+    const sent = JSON.parse(String(t.calls[0].body));
+    expect(sent).toEqual({ uid: "u2", name: "Ben" }); // from the account database, not from the request
+    expect(t.calls[0].url).toBe("https://training/friends/request");
+    expect((await t.call("POST", "/api/training/friends/request", { pass, token: "good", body: JSON.stringify({ username: "nobody" }) })).status).toBe(404);
+    expect((await t.call("POST", "/api/training/friends/request", { pass, token: "bad", body: JSON.stringify({ username: "ben" }) })).status).toBe(404);
+    expect((await t.call("POST", "/api/training/friends/request", { pass, token: "good", body: "{}" })).status).toBe(400);
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("forwards friend, invitation, push and join-by-code calls only with a valid pass", async () => {
+    const t = setup();
+    const routes: [string, string][] = [
+      ["GET", "/api/training/social?presence=1"], ["POST", "/api/training/friends/respond"], ["POST", "/api/training/friends/remove"],
+      ["POST", "/api/training/invites"], ["POST", "/api/training/invites/dismiss"], ["GET", "/api/training/push/key"],
+      ["POST", "/api/training/push/subscribe"], ["POST", "/api/training/push/unsubscribe"], ["POST", "/api/training/rooms/join"],
+    ];
+    for (const [method, path] of routes) expect((await t.call(method, path, method === "POST" ? { body: "{}" } : {})).status, `${method} ${path} without pass`).toBe(401);
+    expect(t.calls).toHaveLength(0);
+    const pass = await t.pass();
+    for (const [method, path] of routes) expect((await t.call(method, path, { pass, ...(method === "POST" ? { body: "{}" } : {}) })).status, `${method} ${path}`).toBe(200);
+    expect(t.calls.map((c) => new URL(c.url).pathname + new URL(c.url).search)).toContain("/social?presence=1");
+    expect(t.calls.map((c) => new URL(c.url).pathname)).toContain("/rooms/join");
+    expect((await t.call("POST", "/api/training/invites", { pass, body: "x".repeat(3000) })).status).toBe(413);
+    expect((await t.call("POST", "/api/training/unknown", { pass, body: "{}" })).status).toBe(404);
+  });
+
+  it("issues a personal-socket ticket that is bound to the hub, not to a table", async () => {
+    const t = setup();
+    const pass = await t.pass();
+    const { ticket } = (await (await t.call("POST", "/api/training/hub/ticket", { pass })).json()) as { ticket: string };
+    expect(await verifyTicket(ticket, SECRET, "hub", NOW)).toMatchObject({ uid: "u1", room: "hub" });
+    expect(await verifyTicket(ticket, SECRET, "abc123def4", NOW)).toBeNull();
+    const ws = await t.call("GET", "/api/training/hub/ws?ticket=x", { headers: { Upgrade: "websocket", Origin: "https://poker.test" } });
+    expect(ws.status).toBe(200);
+    expect(t.calls.at(-1)!.url).toBe("https://training/hub/ws?ticket=x");
+    expect((await t.call("GET", "/api/training/hub/ws?ticket=x", { headers: { Upgrade: "websocket", Origin: "https://evil.example" } })).status).toBe(403);
+  });
+
+  it("lets the service worker collect notifications without a login, via a worker-side check of its key", async () => {
+    const t = setup();
+    const res = await t.call("POST", "/api/training/push/pending", { body: JSON.stringify({ key: "u1.abcdef" }) });
+    expect(res.status).toBe(200);
+    expect(t.calls[0].url).toBe("https://training/push/pending");
+    expect(await verifyTicket(t.calls[0].auth!.replace("Bearer ", ""), SECRET, "*", NOW)).toMatchObject({ uid: "-" });
+    expect((await t.call("POST", "/api/training/push/pending", { body: "x".repeat(500) })).status).toBe(413);
   });
 
   it("passes WebSocket upgrades through but refuses foreign origins", async () => {

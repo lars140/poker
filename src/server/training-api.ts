@@ -4,11 +4,17 @@ import { signTicket, TICKET_TTL_MS, verifyTicket } from "../lib/poker/ticket";
 // (which only understands signed tickets). It never reads or writes league data; the only thing it takes from the
 // league database is "who is this session?" — and only once per PASS_TTL_MS.
 //
-//   POST /session            Bearer <session token>  -> { pass }     (the only call that reads D1)
+//   POST /session            Bearer <session token>  -> { pass }     (reads D1 once per pass)
 //   GET  /rooms              X-Training-Pass         -> table list   (cached at the edge for LIST_CACHE_SECONDS)
-//   POST /rooms              X-Training-Pass         -> create table
+//   POST /rooms              X-Training-Pass         -> create table (optionally private)
+//   POST /rooms/join         X-Training-Pass         -> enter a table by its code
 //   POST /rooms/:id/ticket   X-Training-Pass         -> { ticket }   (signed here, no extra request)
 //   GET  /rooms/:id/ws       ?ticket=                -> WebSocket    (verified by the Worker)
+//   POST /hub/ticket         X-Training-Pass         -> { ticket }   for the personal notification socket
+//   GET  /hub/ws             ?ticket=                -> WebSocket    (friend requests and invitations arrive here)
+//   GET  /social, POST /friends/*, /invites*, /push/*              -> friends, invitations, Web Push
+//   POST /friends/request    Bearer + X-Training-Pass {username}    -> the username is resolved here, from the league
+//                                                                      accounts, so a client can never name an id itself
 
 export const PASS_TTL_MS = 10 * 60_000;
 export const LIST_CACHE_SECONDS = 5;
@@ -24,6 +30,20 @@ export interface Identity {
   id: string;
   name: string;
 }
+
+/** What the bridge needs from the account database. Both calls read it, so they are used sparingly. */
+export interface Accounts {
+  /** Who is this session? */
+  whoami(token: string | undefined): Promise<Identity | null>;
+  /** Which account has this username? Only called for a valid session. */
+  lookup(token: string | undefined, username: string): Promise<Identity | null>;
+}
+
+/** Plain forwards: client call -> Worker path. Bodies are validated by the Worker. */
+const FORWARDS = new Set([
+  "GET /social", "POST /friends/respond", "POST /friends/remove", "POST /invites", "POST /invites/dismiss",
+  "GET /push/key", "POST /push/subscribe", "POST /push/unsubscribe", "POST /rooms/join",
+]);
 
 /** The part of the Workers Cache API that is used here (caches.default). */
 export interface ListCache {
@@ -53,7 +73,7 @@ const cleanName = (name: string) => name.replace(/[\u0000-\u001f\u007f]/g, "").t
 export async function handleTraining(
   request: Request,
   env: TrainingEnv,
-  whoami: (token: string | undefined) => Promise<Identity | null>,
+  accounts: Accounts,
   now = Date.now(),
   cache?: ListCache,
 ): Promise<Response> {
@@ -76,17 +96,37 @@ export async function handleTraining(
     return env.TRAINING.fetch(new Request(target, request));
   }
 
+  if (parts[0] === "hub" && parts[1] === "ws" && request.headers.get("Upgrade") === "websocket") {
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== url.origin && !allowedOrigins(env).includes(origin)) return json(403, { error: "Forbidden." }, {});
+    const target = new URL("https://training/hub/ws");
+    target.search = url.search;
+    return env.TRAINING.fetch(new Request(target, request));
+  }
+
+  // The service worker has no login; it proves itself with the key of its push subscription (checked by the Worker).
+  if (parts.length === 2 && parts[0] === "push" && parts[1] === "pending" && request.method === "POST") {
+    const text = await request.text();
+    if (text.length > 400) return json(413, { error: "Request too large." }, cors);
+    const anonymous = await signTicket({ uid: "-", name: "-", room: "*", exp: now + TICKET_TTL_MS }, secret);
+    const res = await env.TRAINING.fetch("https://training/push/pending", { method: "POST", body: text, headers: { "Content-Type": "application/json", Authorization: `Bearer ${anonymous}` } });
+    return new Response(res.body, { status: res.status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  }
+
   // The one call that needs the session (and therefore D1). Everything else uses the signed pass it returns.
   if (parts.length === 1 && parts[0] === "session" && request.method === "POST") {
     const auth = request.headers.get("Authorization");
-    const me = await whoami(auth?.startsWith("Bearer ") ? auth.slice(7).trim() : undefined);
+    const me = await accounts.whoami(auth?.startsWith("Bearer ") ? auth.slice(7).trim() : undefined);
     if (!me) return json(401, { error: "Please log in." }, cors);
     const expiresAt = now + PASS_TTL_MS;
     return json(200, { pass: await signTicket({ uid: me.id, name: cleanName(me.name), room: "*", exp: expiresAt }, secret), expiresAt }, cors);
   }
 
-  if (parts[0] !== "rooms") return json(404, { error: "Not found." }, cors);
-  const roomId = parts[1];
+  const route = `${request.method} /${parts.join("/")}`;
+  const social = FORWARDS.has(route) || route === "POST /friends/request" || route === "POST /hub/ticket";
+  if (parts[0] !== "rooms" && !social) return json(404, { error: "Not found." }, cors);
+  // "join" is a keyword, not a table id.
+  const roomId = parts[0] === "rooms" && parts[1] !== "join" ? parts[1] : undefined;
   if (roomId !== undefined && !/^[a-z0-9]{6,32}$/.test(roomId)) return json(404, { error: "Table not found." }, cors);
 
   const pass = request.headers.get("X-Training-Pass");
@@ -101,7 +141,31 @@ export async function handleTraining(
     return new Response(res.body, { status: res.status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
   };
 
-  if (roomId === undefined && request.method === "GET") {
+  if (route === "POST /hub/ticket") {
+    return json(200, { ticket: await signTicket({ uid: me.uid, name: me.name, room: "hub", exp: now + TICKET_TTL_MS }, secret) }, cors);
+  }
+  if (route === "POST /friends/request") {
+    const text = await request.text();
+    let username = "";
+    try {
+      const parsed = JSON.parse(text) as { username?: unknown };
+      username = typeof parsed.username === "string" ? parsed.username : "";
+    } catch {
+      /* handled below */
+    }
+    if (!username.trim() || text.length > 300) return json(400, { error: "Enter a username." }, cors);
+    const auth = request.headers.get("Authorization");
+    const other = await accounts.lookup(auth?.startsWith("Bearer ") ? auth.slice(7).trim() : undefined, username);
+    if (!other) return json(404, { error: "No account with that username." }, cors);
+    return forward("/friends/request", { method: "POST", body: JSON.stringify({ uid: other.id, name: cleanName(other.name) }) });
+  }
+  if (FORWARDS.has(route)) {
+    const text = request.method === "POST" ? await request.text() : undefined;
+    if (text !== undefined && text.length > 2000) return json(413, { error: "Request too large." }, cors);
+    return forward(`/${parts.join("/")}${url.search}`, { method: request.method, ...(text ? { body: text } : {}) });
+  }
+
+  if (parts[0] === "rooms" && roomId === undefined && request.method === "GET" && parts.length === 1) {
     // The list is the same for everybody, so one worker call serves all pollers for a few seconds.
     const key = new Request("https://training-cache.internal/rooms");
     const hit = await cache?.match(key);
@@ -112,7 +176,7 @@ export async function handleTraining(
     }
     return res;
   }
-  if (roomId === undefined && request.method === "POST") {
+  if (parts[0] === "rooms" && roomId === undefined && request.method === "POST" && parts.length === 1) {
     const text = await request.text();
     if (text.length > 1000) return json(413, { error: "Request too large." }, cors);
     return forward("/rooms", { method: "POST", body: text });

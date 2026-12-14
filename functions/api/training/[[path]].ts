@@ -13,11 +13,19 @@ export const onRequest: PagesFunction<Env> = ({ request, env }) =>
   handleTraining(
     request,
     env,
-    async (token) => {
-      if (!token) return null;
-      const res = await new Backend(new D1Store(env.DB)).handle({ method: "GET", path: "/api/whoami", token });
-      const user = res.status === 200 ? (res.body as { id: string; username: string; displayName?: string }) : null;
-      return user ? { id: user.id, name: user.displayName || user.username } : null;
+    {
+      async whoami(token) {
+        if (!token) return null;
+        const res = await new Backend(new D1Store(env.DB)).handle({ method: "GET", path: "/api/whoami", token });
+        const user = res.status === 200 ? (res.body as { id: string; username: string; displayName?: string }) : null;
+        return user ? { id: user.id, name: user.displayName || user.username } : null;
+      },
+      async lookup(token, username) {
+        if (!token) return null;
+        const res = await new Backend(new D1Store(env.DB)).handle({ method: "POST", path: "/api/lookup", token, body: { username } });
+        const user = res.status === 200 ? (res.body as { id: string; username: string; displayName?: string }) : null;
+        return user ? { id: user.id, name: user.displayName || user.username } : null;
+      },
     },
     Date.now(),
     (caches as unknown as { default: Cache }).default,

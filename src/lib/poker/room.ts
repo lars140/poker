@@ -22,6 +22,8 @@ const CHAT_MIN_INTERVAL_MS = 400;
 export interface RoomSnapshot {
   id: string;
   name: string;
+  /** Join code shown to the players (absent in tables created before codes existed). */
+  code?: string | null;
   table: TableState;
   chat: ChatLine[];
   nextChatId: number;
@@ -45,6 +47,8 @@ export class Room {
   private timeouts: Record<string, number> = {};
   private lastChatAt: Record<string, number> = {};
   updatedAt: number;
+  /** Code others can use to join; set by the lobby when the table is created. */
+  code: string | null = null;
 
   constructor(public id: string, public name: string, config: TableConfig, now: number, private rng: Rng = secureRng) {
     this.table = createTable(config);
@@ -55,14 +59,14 @@ export class Room {
     const room = new Room(s.id, s.name, s.table.config, s.updatedAt, rng);
     Object.assign(room, {
       table: s.table, chat: s.chat, nextChatId: s.nextChatId, turnKey: s.turnKey, deadline: s.deadline,
-      nextHandAt: s.nextHandAt, disconnectedAt: s.disconnectedAt, timeouts: s.timeouts,
+      nextHandAt: s.nextHandAt, disconnectedAt: s.disconnectedAt, timeouts: s.timeouts, code: s.code ?? null,
     });
     return room;
   }
 
   snapshot(): RoomSnapshot {
     return {
-      id: this.id, name: this.name, table: this.table, chat: this.chat, nextChatId: this.nextChatId, turnKey: this.turnKey,
+      id: this.id, name: this.name, code: this.code, table: this.table, chat: this.chat, nextChatId: this.nextChatId, turnKey: this.turnKey,
       deadline: this.deadline, nextHandAt: this.nextHandAt, disconnectedAt: this.disconnectedAt, timeouts: this.timeouts,
       updatedAt: this.updatedAt,
     };
@@ -91,7 +95,7 @@ export class Room {
     const seat = this.seatOf(userId);
     return {
       type: "state", view: viewFor(this.table, seat), you: { userId, seat }, serverNow: now,
-      deadline: this.deadline, nextHandAt: this.nextHandAt, roomName: this.name,
+      deadline: this.deadline, nextHandAt: this.nextHandAt, roomName: this.name, code: this.code,
       disconnected: Object.keys(this.disconnectedAt).flatMap((id) => { const s = this.seatOf(id); return s === null ? [] : [s]; }),
     };
   }
