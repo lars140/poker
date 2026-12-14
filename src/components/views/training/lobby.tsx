@@ -9,6 +9,7 @@ import { VARIANT_LIST, VARIANTS, type VariantId } from "@/lib/poker/variants";
 import { navigate } from "@/lib/router";
 import { ApiError } from "@/lib/session";
 import { createRoom, listRooms } from "@/lib/training-client";
+import { FriendsSection, JoinByCode } from "./friends";
 
 const SIZES = Array.from({ length: 9 }, (_, k) => k + 2);
 // Each poll costs a few server requests, so: slow base rate, nothing while the tab is hidden, and slower still
@@ -36,6 +37,7 @@ export function TrainingLobby() {
       <PracticeCoinsNote />
       <BotsSection />
       <LiveSection />
+      <FriendsSection />
     </div>
   );
 }
@@ -83,6 +85,7 @@ function LiveSection() {
   const [size, setSize] = useState(6);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<VariantId | "all">("all");
+  const [isPrivate, setPrivate] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -125,7 +128,7 @@ function LiveSection() {
   const create = async () => {
     setBusy(true);
     try {
-      const { roomId } = await createRoom(variant, size);
+      const { roomId } = await createRoom(variant, size, isPrivate);
       navigate(`/training/live/${roomId}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not create the table.");
@@ -213,9 +216,17 @@ function LiveSection() {
               {SIZES.map((n) => <option key={n} value={n}>{n} players</option>)}
             </select>
           </label>
+          <label className="flex cursor-pointer items-start gap-3">
+            <input type="checkbox" className="mt-1 size-4 accent-[var(--color-accent)]" checked={isPrivate} onChange={(e) => setPrivate(e.target.checked)} />
+            <span>
+              <span className="block text-sm font-semibold">Private table</span>
+              <span className="block text-xs text-muted">Hidden from this list. Only people with the table code or an invitation can join.</span>
+            </span>
+          </label>
           <p className="text-xs text-muted">Everyone starts with {coins(PVP_STARTING_STACK)} Practice Coins. 30 seconds per decision.</p>
           <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "Creating…" : "Create table"}</button>
         </form>
+        <div className="card lg:col-start-2"><JoinByCode /></div>
       </div>
     </section>
   );

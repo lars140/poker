@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, MessageCircle, Send, WifiOff } from "lucide-react";
+import { ArrowLeft, Check, Copy, Lock, MessageCircle, Send, WifiOff } from "lucide-react";
 import { ActionBar, coins, HandHistory, PokerTable, ResultBanner } from "@/components/training/table";
 import { Alert, EmptyState } from "@/components/ui";
 import type { Action } from "@/lib/poker/engine";
@@ -14,9 +14,10 @@ import { summarize, type HandSummary } from "@/lib/poker/view";
 import { navigate } from "@/lib/router";
 import { ApiError } from "@/lib/session";
 import { roomSocketUrl, roomTicket } from "@/lib/training-client";
+import { InviteFriends } from "./friends";
 
 type StateMessage = Extract<ServerMessage, { type: "state" }>;
-type Status = "connecting" | "open" | "reconnecting" | "missing";
+type Status = "connecting" | "open" | "reconnecting" | "missing" | "forbidden";
 
 export function LiveRoom({ roomId }: { roomId: string }) {
   const [state, setState] = useState<StateMessage | null>(null);
@@ -76,6 +77,7 @@ export function LiveRoom({ roomId }: { roomId: string }) {
       ws.onclose = (event) => {
         if (socket.current === ws) socket.current = null;
         if (event.code === 4404) return setStatus("missing");
+        if (event.code === 4403) return setStatus("forbidden");
         schedule();
       };
     }
@@ -105,6 +107,9 @@ export function LiveRoom({ roomId }: { roomId: string }) {
     if (summary) setHistory((h) => [summary, ...h].slice(0, 30));
   }
 
+  if (status === "forbidden") {
+    return <EmptyState title="This table is private" action={{ to: "/training", label: "Back to the lobby" }}>Ask for the table code or an invitation from someone sitting there.</EmptyState>;
+  }
   if (status === "missing") {
     return <EmptyState title="Table not found" action={{ to: "/training", label: "Back to the lobby" }}>This table was closed because everyone left.</EmptyState>;
   }
@@ -132,6 +137,7 @@ export function LiveRoom({ roomId }: { roomId: string }) {
         <span className="badge">{view.seats.filter(Boolean).length}/{view.seats.length} seated</span>
         <span className="badge">Blinds {view.config.smallBlind}/{view.config.bigBlind}</span>
         <span className="badge badge-accent">Practice Coins</span>
+        {state.code && <TableCode code={state.code} />}
         {status !== "open" && <span className="badge badge-warn"><WifiOff size={12} aria-hidden className="mr-1" />Reconnecting…</span>}
         {hero && (
           <button type="button" className="btn btn-sm ml-auto" aria-pressed={hero.sittingOut} onClick={() => send({ type: "sitOut", value: !hero.sittingOut })}>
@@ -159,11 +165,27 @@ export function LiveRoom({ roomId }: { roomId: string }) {
           {error && <Alert>{error}</Alert>}
         </div>
         <aside className="grid content-start gap-4">
+          <InviteFriends roomId={roomId} />
           <Chat lines={chat} onSend={(text) => send({ type: "chat", text })} onEmote={(emote) => send({ type: "emote", emote })} />
           <HandHistory hands={history} heroSeat={heroSeat} />
         </aside>
       </div>
     </div>
+  );
+}
+
+/** The code others can type into "Join with a code" to sit down here. */
+function TableCode({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button" className="badge badge-accent cursor-pointer gap-1.5 font-mono tracking-[0.2em]" title="Table code — click to copy"
+      onClick={() => {
+        void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined);
+      }}
+    >
+      <Lock size={11} aria-hidden />{code}{copied ? <Check size={12} aria-label="Copied" /> : <Copy size={12} aria-hidden />}
+    </button>
   );
 }
 

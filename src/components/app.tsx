@@ -1,6 +1,7 @@
 "use client";
 
 import { AuthPage } from "@/components/auth-page";
+import { SocialHost } from "@/components/social/social-host";
 import { Brand } from "@/components/brand";
 import { Avatar, EmptyState } from "@/components/ui";
 import { Account } from "@/components/views/account";
@@ -96,6 +97,7 @@ function Shell({ session }: { session: SessionState }) {
           ))}
         </nav>
       </header>
+      <SocialHost />
       <div className="flex flex-1">
         <aside className="sticky top-[65px] hidden h-[calc(100vh-65px)] w-[15.25rem] shrink-0 flex-col overflow-hidden border-r border-line bg-black/40 lg:flex">
           <nav aria-label="Sections" className="grid gap-1 p-2 pt-4">
