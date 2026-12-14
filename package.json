@@ -11,6 +11,7 @@
     "pages:dev": "wrangler pages dev --port 8788",
     "functions:check": "tsc -p functions/tsconfig.json",
     "worker:check": "tsc -p worker/tsconfig.json",
+    "vapid": "node scripts/vapid-keys.mjs",
     "worker:dev": "wrangler dev --config worker/wrangler.toml --port 8790",
     "worker:deploy": "wrangler deploy --config worker/wrangler.toml",
     "deploy": "next build && wrangler pages deploy out --project-name=felt-poker"

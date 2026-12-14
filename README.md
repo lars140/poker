@@ -17,6 +17,8 @@ A separate main tab (`#/training`) for practicing with **Practice Coins**. It ne
 
 - **Practice vs. Bots** (runs entirely in the browser): No-Limit Hold'em, Pot-Limit Omaha, Limit Hold'em, Short Deck (6+) and Five-Card Draw; 2 to 10 players; starting stack 1,000 to 10,000 (steps of 500, default 5,000; blinds are 1% / 0.5% of it); Easy / Medium / Hard bots; optional training mode (hand strength, equity, pot odds); rebuy / restart on bankruptcy.
 - **Live PvP** (real players): open-table lobby, 2 to 10 seats, fixed 5,000 coins, blinds 25/50, 30 s turn timer with auto check/fold, sit-out, 60 s seat hold after a disconnect, automatic start from two players, table chat and emotes. The game runs in a Cloudflare Durable Object per table; shuffling, dealing, move validation and pots happen only there, and every client receives only its own hole cards.
+- **Friends and invitations:** add friends by their PrimePoker username (they accept or ignore), see who is online, and invite a friend to your table with one click. The invitation appears as a popup anywhere in the app (with a short sound); with notifications turned on it also reaches a closed browser as a Web Push. Friends, requests and invitations live in the training Worker (one Durable Object per user), not in the league data.
+- **Private tables and codes:** every table has a 6-character code (shown in the table header, click to copy). Tables can be created as *private*: they are not listed and can only be entered with the code or an invitation; this is enforced by the Worker when the WebSocket connects. Anyone can type a code under "Join with a code".
 - **Rules engine** (`src/lib/poker/`): one variant-agnostic table engine plus one entry per variant in `variants.ts`, shared by the bots (browser) and the live tables (server). Adding a variant means adding one object to `VARIANTS`.
 
 Short Deck uses the common ranking (flush beats full house, three of a kind beats a straight, A-6-7-8-9 is the lowest straight) and a button ante of one big blind.
@@ -106,6 +108,16 @@ Deploy the Worker before the first Pages deploy (the service binding needs it to
 
 Until the Worker is deployed, the live lobby shows "Live tables are not set up" and everything else keeps working.
 
+### Notifications for closed browsers (optional)
+
+Without this step invitations still pop up while the app is open. For notifications when the browser is closed, generate a VAPID key pair once:
+
+```powershell
+npm run vapid          # prints VAPID_PUBLIC_KEY and VAPID_PRIVATE_JWK
+```
+
+Put the public key under `[vars]` in `worker/wrangler.toml` (`VAPID_PUBLIC_KEY = "..."`), store the private key as a secret (`npx wrangler secret put VAPID_PRIVATE_JWK --config worker/wrangler.toml`, paste the JSON) and redeploy the Worker. Players then turn notifications on under **Training Center → Friends → Notify me about invitations**. The push itself carries no text: the service worker (`public/sw.js`) asks the API what to show, using a key that belongs to its subscription. On iPhone, notifications work only after adding the site to the Home Screen. The Worker only talks to the push services of Google, Mozilla, Apple and Microsoft.
+
 ## Test live tables locally
 
 You need three terminals and **two separate browser sessions with different accounts**: the login token lives in `localStorage`, which all tabs of one browser profile share, so two tabs in the same profile are the same player. Use a normal window plus a private window, or two different browsers (or two Chrome profiles).
@@ -117,7 +129,7 @@ npm run build
 npx wrangler pages dev --port 8788 --service TRAINING=primepoker-training --binding TRAINING_SECRET=local-dev-secret
 ```
 
-Open http://localhost:8788 in both sessions, register two accounts, go to **Training Center → Live PvP**, create a table in one session and join it from the other. The hand starts 3 seconds after the second player sits down. To test reconnecting, close one tab and reopen the table within 60 seconds; to test the timer, simply wait 30 seconds on your turn.
+Open http://localhost:8788 in both sessions, register two accounts (add each other under **Friends**, or use the table code), go to **Training Center → Live PvP**, create a table in one session and join it from the other. The hand starts 3 seconds after the second player sits down. To test reconnecting, close one tab and reopen the table within 60 seconds; to test the timer, simply wait 30 seconds on your turn.
 
 ## Checks
 
