@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "isolatedModules": true
   },
-  "include": ["**/*.ts", "../src/server/backend.ts", "../src/server/d1-store.ts", "../src/lib/domain.ts", "../src/lib/errors.ts", "../src/lib/scoring.ts", "../src/lib/stats.ts", "../src/lib/validation.ts"]
+  "include": ["**/*.ts", "../src/server/backend.ts", "../src/server/d1-store.ts", "../src/server/training-api.ts", "../src/lib/domain.ts", "../src/lib/errors.ts", "../src/lib/scoring.ts", "../src/lib/stats.ts", "../src/lib/validation.ts", "../src/lib/poker/ticket.ts"]
 }

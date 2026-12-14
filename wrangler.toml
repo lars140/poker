@@ -9,3 +9,9 @@ pages_build_output_dir = "out"
 binding = "DB"
 database_name = "felt-db"
 database_id = "dd700618-507f-4a23-8d79-6a61738a6b19"
+
+# Live tables of the Training Center run in the separate Worker "primepoker-training" (see worker/).
+# Deploy that Worker first, then set the shared secret on this Pages project (see README).
+[[services]]
+binding = "TRAINING"
+service = "primepoker-training"

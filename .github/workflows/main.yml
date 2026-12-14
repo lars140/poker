@@ -28,6 +28,12 @@ jobs:
         run: npm test
       - name: Build website
         run: npm run build
+      - name: Deploy live-table Worker (Training Center)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --config worker/wrangler.toml
       - name: Deploy website and API to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:

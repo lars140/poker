@@ -146,6 +146,7 @@ export class Backend {
         case "POST /api/login": response = await this.login(doc, request.body); break;
         case "POST /api/logout": response = await this.logout(doc, request.token); break;
         case "GET /api/state": response = await this.state(doc, request.token); break;
+        case "GET /api/whoami": response = await this.whoami(doc, request.token); break;
         case "POST /api/action": response = await this.runAction(doc, request.token, request.body); break;
         default: throw new HttpError(404, "Not found.");
       }
@@ -235,6 +236,12 @@ export class Backend {
   private async state(doc: Doc, token: string | undefined): Promise<ApiResponse> {
     const user = await this.authenticate(doc, token);
     return this.session(doc, token!, user.id);
+  }
+
+  /** Identity only (no league data). Used by the Training Center to authenticate live tables. */
+  private async whoami(doc: Doc, token: string | undefined): Promise<ApiResponse> {
+    const user = await this.authenticate(doc, token);
+    return { status: 200, body: { id: user.id, username: user.username, displayName: user.displayName } };
   }
 
   private async runAction(doc: Doc, token: string | undefined, body: unknown): Promise<ApiResponse> {

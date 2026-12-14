@@ -1,0 +1,21 @@
+name = "primepoker-training"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+# Only the Pages project (service binding) may talk to this Worker, never the open internet.
+workers_dev = false
+
+[[durable_objects.bindings]]
+name = "TABLE_ROOM"
+class_name = "TableRoom"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+# SQLite-backed Durable Objects are available on the Workers free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TableRoom", "Lobby"]
+
+# Secret (not stored here): npx wrangler secret put TRAINING_SECRET --config worker/wrangler.toml
