@@ -32,6 +32,7 @@ export function LiveRoom({ roomId }: { roomId: string }) {
   useEffect(() => {
     let stopped = false;
     let attempt = 0;
+    autoSat.current = false; // per visit (also after React re-mounts the effect), not per reconnect
     let retry: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       if (stopped) return;
@@ -79,9 +80,10 @@ export function LiveRoom({ roomId }: { roomId: string }) {
       };
     }
     void connect();
+    // The server answers the literal "ping" without waking the table (see setWebSocketAutoResponse).
     const ping = setInterval(() => {
-      if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ type: "ping" }));
-    }, 25_000);
+      if (socket.current?.readyState === WebSocket.OPEN) socket.current.send("ping");
+    }, 55_000);
     return () => {
       stopped = true;
       clearTimeout(retry);

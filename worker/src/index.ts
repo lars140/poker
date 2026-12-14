@@ -52,13 +52,16 @@ export default {
       }
     }
 
-    if (parts.length === 3 && parts[2] === "exists" && request.method === "GET") {
-      const res = await lobby.fetch(`https://lobby/has?id=${encodeURIComponent(roomId)}`);
-      return res.status === 200 ? json({ ok: true }) : json({ error: "Table not found." }, 404);
-    }
-
     if (parts.length === 3 && parts[2] === "ws" && request.headers.get("Upgrade") === "websocket") {
-      if ((await lobby.fetch(`https://lobby/has?id=${encodeURIComponent(roomId)}`)).status !== 200) return json({ error: "Table not found." }, 404);
+      // A lobby pass ("*") is valid for list/create only; joining a table needs a ticket made for exactly this table.
+      if (ticket.room !== roomId) return json({ error: "Unauthorized." }, 401);
+      if ((await lobby.fetch(`https://lobby/has?id=${encodeURIComponent(roomId)}`)).status !== 200) {
+        // Accept and close with 4404 so the browser can tell "table is gone" from a network error.
+        const pair = new WebSocketPair();
+        pair[1].accept();
+        pair[1].close(4404, "Table not found");
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
       const stub = env.TABLE_ROOM.get(env.TABLE_ROOM.idFromName(roomId));
       const headers = new Headers(request.headers);
       // Identity comes from the verified ticket only, never from client-supplied headers.
@@ -77,13 +80,26 @@ interface LobbyEntry extends RoomSummary {
 }
 
 export class Lobby extends DurableObject<Env> {
+  /** Kept in memory while the object is awake, so reads never touch storage; writes happen only on real changes. */
+  private cached: Map<string, LobbyEntry> | null = null;
+
   private async rooms(): Promise<Map<string, LobbyEntry>> {
-    return (await this.ctx.storage.get<Map<string, LobbyEntry>>("rooms")) ?? new Map();
+    this.cached ??= (await this.ctx.storage.get<Map<string, LobbyEntry>>("rooms")) ?? new Map();
+    return this.cached;
   }
 
-  private async prune(rooms: Map<string, LobbyEntry>) {
+  /** Removes long-empty tables (and their stored game state). Returns true if anything was removed. */
+  private async prune(rooms: Map<string, LobbyEntry>): Promise<boolean> {
     const now = Date.now();
-    for (const [id, r] of rooms) if (r.seated === 0 && now - r.updatedAt > EMPTY_ROOM_TTL_MS) rooms.delete(id);
+    let removed = false;
+    for (const [id, r] of rooms) {
+      if (r.seated === 0 && now - r.updatedAt > EMPTY_ROOM_TTL_MS) {
+        rooms.delete(id);
+        removed = true;
+        await this.env.TABLE_ROOM.get(this.env.TABLE_ROOM.idFromName(id)).destroy();
+      }
+    }
+    return removed;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -91,8 +107,7 @@ export class Lobby extends DurableObject<Env> {
     const rooms = await this.rooms();
 
     if (url.pathname === "/list") {
-      await this.prune(rooms);
-      await this.ctx.storage.put("rooms", rooms);
+      if (await this.prune(rooms)) await this.ctx.storage.put("rooms", rooms);
       const list = [...rooms.values()].map((r) => ({ id: r.id, name: r.name, variant: r.variant, maxSeats: r.maxSeats, seated: r.seated, smallBlind: r.smallBlind, bigBlind: r.bigBlind, playing: r.playing, updatedAt: r.updatedAt }));
       list.sort((a, b) => b.seated - a.seated || b.updatedAt - a.updatedAt);
       return json({ rooms: list });
@@ -101,7 +116,7 @@ export class Lobby extends DurableObject<Env> {
     if (url.pathname === "/has") return rooms.has(url.searchParams.get("id") ?? "") ? json({ ok: true }) : json({ error: "Not found." }, 404);
 
     if (url.pathname === "/create" && request.method === "POST") {
-      await this.prune(rooms);
+      if (await this.prune(rooms)) await this.ctx.storage.put("rooms", rooms);
       const { variant, maxSeats, creator } = (await request.json()) as { variant: RoomSummary["variant"]; maxSeats: number; creator: string };
       if (rooms.size >= MAX_ROOMS) return json({ error: "Too many open tables. Try again later." }, 429);
       if ([...rooms.values()].filter((r) => r.creator === creator).length >= MAX_ROOMS_PER_CREATOR) {
@@ -120,8 +135,10 @@ export class Lobby extends DurableObject<Env> {
     if (url.pathname === "/update" && request.method === "POST") {
       const summary = (await request.json()) as RoomSummary;
       const existing = rooms.get(summary.id);
-      if (existing) rooms.set(summary.id, { ...existing, ...summary });
-      await this.ctx.storage.put("rooms", rooms);
+      if (existing) {
+        rooms.set(summary.id, { ...existing, ...summary });
+        await this.ctx.storage.put("rooms", rooms);
+      }
       return json({ ok: true });
     }
     return json({ error: "Not found." }, 404);
@@ -137,7 +154,17 @@ interface Attachment {
 
 export class TableRoom extends DurableObject<Env> {
   private room: Room | null = null;
+  /** Last "seated/playing" pair the lobby was told about, so it is only called on real changes. */
   private reported = "";
+  /** What was last written to storage, so unchanged state is never written again. */
+  private savedSnapshot = "";
+  private savedAlarm: number | null | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Keep-alive pings are answered by the runtime without waking this object.
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
 
   async init(id: string, name: string, config: ConstructorParameters<typeof Room>[2]) {
     this.room = new Room(id, name, config, Date.now());
@@ -147,9 +174,24 @@ export class TableRoom extends DurableObject<Env> {
   private async load(): Promise<Room | null> {
     if (!this.room) {
       const snapshot = await this.ctx.storage.get<RoomSnapshot>("room");
-      if (snapshot) this.room = Room.restore(snapshot);
+      if (snapshot) {
+        this.room = Room.restore(snapshot);
+        this.savedSnapshot = JSON.stringify(snapshot);
+        const summary = this.room.summary();
+        this.reported = `${summary.seated}/${summary.playing}`;
+      }
     }
     return this.room;
+  }
+
+  /** Called by the lobby when an abandoned table is removed: frees its stored state. */
+  async destroy() {
+    for (const ws of this.ctx.getWebSockets()) ws.close(1001, "Table closed");
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.room = null;
+    this.savedSnapshot = "";
+    this.savedAlarm = undefined;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -184,17 +226,35 @@ export class TableRoom extends DurableObject<Env> {
     } catch (e) {
       const text = e instanceof RoomError ? e.message : e instanceof SyntaxError ? "Invalid message." : null;
       if (text === null) console.error("Room error", e);
-      this.send(ws, { type: "error", message: text ?? "Something went wrong." });
+      // A rejected message changed nothing: tell only the sender, do not broadcast or write.
+      return this.send(ws, { type: "error", message: text ?? "Something went wrong." });
     }
     await this.afterChange(room);
   }
 
-  async webSocketClose(ws: WebSocket) {
-    await this.dropped(ws);
+  async webSocketClose(ws: WebSocket, code: number, reason: string) {
+    // The client closes with reason "left" when the player leaves on purpose: free the seat right away
+    // instead of holding it for the reconnect grace period.
+    if (reason === "left") await this.leftOnPurpose(ws);
+    else await this.dropped(ws);
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
+    } catch {
+      /* already closed */
+    }
   }
 
   async webSocketError(ws: WebSocket) {
     await this.dropped(ws);
+  }
+
+  private async leftOnPurpose(ws: WebSocket) {
+    const room = await this.load();
+    const who = ws.deserializeAttachment() as Attachment | null;
+    if (!room || !who) return;
+    const others = this.ctx.getWebSockets().filter((s) => s !== ws && (s.deserializeAttachment() as Attachment | null)?.uid === who.uid);
+    if (others.length === 0) room.handle(who.uid, who.name, { type: "leave" }, Date.now());
+    await this.afterChange(room);
   }
 
   private async dropped(ws: WebSocket) {
@@ -242,12 +302,21 @@ export class TableRoom extends DurableObject<Env> {
     }
   }
 
+  /** Writes only what actually changed: storage writes and alarm updates are the metered operations. */
   private async save() {
-    const room = this.room!;
-    await this.ctx.storage.put("room", room.snapshot());
+    const room = this.room;
+    if (!room) return;
+    const snapshot = JSON.stringify(room.snapshot());
+    if (snapshot !== this.savedSnapshot) {
+      await this.ctx.storage.put("room", room.snapshot());
+      this.savedSnapshot = snapshot;
+    }
     const wake = room.nextWakeup();
-    if (wake === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(Math.max(wake, Date.now() + 1));
+    if (wake !== this.savedAlarm) {
+      if (wake === null) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(Math.max(wake, Date.now() + 1));
+      this.savedAlarm = wake;
+    }
   }
 }
 

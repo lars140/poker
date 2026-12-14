@@ -43,6 +43,8 @@ const writeToken = (token: string | null) => {
 };
 let memoryToken: string | null = null; // fallback when localStorage is unavailable
 const currentToken = () => readToken() ?? memoryToken;
+/** The current session token (used to bind cached Training Center passes to the login they were issued for). */
+export const sessionToken = currentToken;
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -53,17 +55,17 @@ export class ApiError extends Error {
 type SessionResponse = { token: string; me: User; league: League; id?: string };
 
 /** Authenticated JSON request to the API (also used by the Training Center). */
-export async function apiRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
-  return (await request(method, path, body)) as T;
+export async function apiRequest<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  return (await request(method, path, body, headers)) as T;
 }
 
-async function request(method: string, path: string, body?: unknown): Promise<SessionResponse> {
+async function request(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<SessionResponse> {
   const token = currentToken();
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method,
-      headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extraHeaders },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -112,8 +114,20 @@ function start() {
   started = true;
   if (currentToken()) void connect();
   else signedOut();
-  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && void refresh());
-  setInterval(() => document.visibilityState === "visible" && void refresh(), POLL_MS);
+  // League data is irrelevant (and the request is one of the heaviest) while practising, so polling pauses there.
+  const inTraining = () => window.location.hash.startsWith("#/training");
+  let skipped = false;
+  const poll = () => {
+    if (document.visibilityState !== "visible") return;
+    if (inTraining()) skipped = true;
+    else {
+      skipped = false;
+      void refresh();
+    }
+  };
+  document.addEventListener("visibilitychange", poll);
+  window.addEventListener("hashchange", () => skipped && !inTraining() && poll());
+  setInterval(poll, POLL_MS);
 }
 
 export async function login(username: string, password: string) {

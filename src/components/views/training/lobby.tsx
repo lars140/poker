@@ -11,7 +11,11 @@ import { ApiError } from "@/lib/session";
 import { createRoom, listRooms } from "@/lib/training-client";
 
 const SIZES = Array.from({ length: 9 }, (_, k) => k + 2);
-const POLL_MS = 2500;
+// Each poll costs a few server requests, so: slow base rate, nothing while the tab is hidden, and slower still
+// while the list does not change. Coming back to the tab refreshes immediately.
+const POLL_MS = 10_000;
+const POLL_IDLE_MS = 30_000;
+const IDLE_AFTER_UNCHANGED = 6;
 
 export function PracticeCoinsNote() {
   return (
@@ -82,23 +86,39 @@ function LiveSection() {
 
   useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unchanged = 0;
+    let last = "";
     const load = async () => {
-      if (document.visibilityState !== "visible") return;
-      try {
-        const data = await listRooms();
-        if (alive) {
+      clearTimeout(timer);
+      if (document.visibilityState === "visible") {
+        try {
+          const data = await listRooms();
+          if (!alive) return;
           setRooms(data.rooms);
           setError(null);
+          const key = JSON.stringify(data.rooms.map((r) => [r.id, r.seated, r.playing]));
+          unchanged = key === last ? unchanged + 1 : 0;
+          last = key;
+        } catch (e) {
+          if (!alive) return;
+          setError(e instanceof ApiError && e.status !== 0 ? e.message : "Live tables are not reachable right now.");
+          unchanged = IDLE_AFTER_UNCHANGED; // do not hammer a server that is down
         }
-      } catch (e) {
-        if (alive) setError(e instanceof ApiError && e.status !== 0 ? e.message : "Live tables are not reachable right now.");
       }
+      if (alive) timer = setTimeout(load, unchanged >= IDLE_AFTER_UNCHANGED ? POLL_IDLE_MS : POLL_MS);
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      unchanged = 0;
+      void load();
     };
     void load();
-    const id = setInterval(load, POLL_MS);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
-      clearInterval(id);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 

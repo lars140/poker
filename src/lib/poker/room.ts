@@ -260,8 +260,9 @@ export class Room {
     this.say({ name: "", text, system: true }, now);
   }
 
+  /** updatedAt is only informational, so it is bumped at most every 30 s: events that change nothing do not dirty the snapshot. */
   private touch(now: number) {
-    this.updatedAt = now;
+    if (now - this.updatedAt > 30_000) this.updatedAt = now;
   }
 
   /** Re-derives the turn deadline and the next-hand timer after any change of the table. */
