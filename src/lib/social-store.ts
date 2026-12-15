@@ -1,7 +1,8 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import type { HubMessage, Invite, SocialState } from "@/lib/poker/protocol";
+import type { HubMessage, Invite, QueueState, SocialState } from "@/lib/poker/protocol";
+import type { VariantId } from "@/lib/poker/variants";
 import { sessionToken } from "@/lib/session";
 import { getSocial, hubSocketUrl, hubTicket } from "@/lib/training-client";
 
@@ -14,9 +15,13 @@ export interface SocialSnapshot extends SocialState {
   online: string[];
   /** Items that arrived while the app was running (not part of the first state after connecting). */
   fresh: { invites: Invite[]; requests: string[] };
+  /** The ranked queue this user is waiting in, if any. */
+  queue: QueueState | null;
+  /** A tournament that was just made ready for this user; the app opens it and clears this. */
+  match: { roomId: string; variant: VariantId; kind: "training" | "ranked" } | null;
 }
 
-const EMPTY: SocialSnapshot = { friends: [], incoming: [], outgoing: [], invites: [], connected: false, online: [], fresh: { invites: [], requests: [] } };
+const EMPTY: SocialSnapshot = { friends: [], incoming: [], outgoing: [], invites: [], connected: false, online: [], fresh: { invites: [], requests: [] }, queue: null, match: null };
 
 let snapshot: SocialSnapshot = EMPTY;
 const listeners = new Set<() => void>();
@@ -58,6 +63,8 @@ async function connect(token: string) {
       try {
         const message = JSON.parse(String(event.data)) as HubMessage;
         if (message.type === "social") onState(message.state);
+        else if (message.type === "queue") emit({ ...snapshot, queue: message.state });
+        else if (message.type === "match") emit({ ...snapshot, match: { roomId: message.roomId, variant: message.variant, kind: message.kind } });
       } catch {
         /* "pong" and other non-JSON keep-alives */
       }
@@ -99,6 +106,16 @@ export function stopSocial() {
   socket?.close(1000, "logout");
   socket = null;
   emit(EMPTY);
+}
+
+/** The app has opened the tournament table that was announced. */
+export function consumeMatch() {
+  if (snapshot.match) emit({ ...snapshot, match: null });
+}
+
+/** Local update after the user joined or left a queue (the server also pushes it). */
+export function setQueue(queue: QueueState | null) {
+  emit({ ...snapshot, queue });
 }
 
 /** Looks up which friends are online right now (one call per friend on the server, so only on demand). */

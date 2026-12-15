@@ -5,6 +5,7 @@ import { ChevronDown, History, Spade } from "lucide-react";
 import { Avatar } from "@/components/ui";
 import { HIDDEN, isRed, rankLabel, suitSymbol, type Card } from "@/lib/poker/cards";
 import type { Action, LegalActions } from "@/lib/poker/engine";
+import { ordinal, type Placing } from "@/lib/poker/tournament";
 import { VARIANTS } from "@/lib/poker/variants";
 import type { HandSummary, SeatView, TableView } from "@/lib/poker/view";
 
@@ -76,15 +77,16 @@ function TimerRing({ deadline, total, size }: { deadline: number; total: number;
   );
 }
 
-function SeatBox({ seat, view, isHero, deadline, turnSeconds, disconnected, winner, handName, compact }: {
+function SeatBox({ seat, view, isHero, deadline, turnSeconds, disconnected, winner, handName, compact, place }: {
   seat: SeatView; view: TableView; isHero: boolean; deadline: number | null; turnSeconds: number;
-  disconnected: boolean; winner: number | null; handName?: string; compact: boolean;
+  disconnected: boolean; winner: number | null; handName?: string; compact: boolean; place?: number;
 }) {
   const hand = view.hand;
   const turn = !!hand && hand.phase !== "complete" && hand.toAct === seat.index;
   const avatar = compact ? 34 : 42;
   let status: string | null = null;
-  if (seat.sittingOut) status = "Sitting out";
+  if (place !== undefined) status = place === 1 ? "Winner" : `Out · ${ordinal(place)}`; // tournament standing
+  else if (seat.sittingOut) status = "Sitting out";
   else if (disconnected) status = "Reconnecting…";
   else if (seat.folded) status = "Fold";
   else if (seat.allIn) status = "All-in";
@@ -92,7 +94,7 @@ function SeatBox({ seat, view, isHero, deadline, turnSeconds, disconnected, winn
   const many = seat.cards.length > 2;
 
   return (
-    <div className={`flex w-[78px] flex-col items-center gap-1 sm:w-[104px] ${seat.folded || seat.sittingOut ? "opacity-55" : ""}`}>
+    <div className={`flex w-[78px] flex-col items-center gap-1 sm:w-[104px] ${seat.folded || seat.sittingOut || (place !== undefined && place > 1) ? "opacity-55" : ""}`}>
       {showCards && (
         <div className={`flex ${many ? "-space-x-3" : "-space-x-1.5"}`}>
           {seat.cards.map((c, k) => <PlayingCard key={`${hand?.number}-${k}-${c}`} card={c} size="xs" delay={k * 60} />)}
@@ -106,7 +108,7 @@ function SeatBox({ seat, view, isHero, deadline, turnSeconds, disconnected, winn
       </div>
       <div className={`w-full rounded-lg border px-1.5 py-1 text-center ${turn ? "border-accent/70 bg-accent-dim" : "border-line bg-background/85"}`}>
         <div className="truncate text-[11px] font-semibold sm:text-xs" title={seat.name}>
-          {seat.name}{isHero && <span className="text-accent"> (you)</span>}
+          {seat.name}{isHero && <span className="text-accent"> (you)</span>}{seat.isBot && <span className="text-muted"> · bot</span>}
         </div>
         <div className="font-mono text-[11px] font-semibold tabular-nums text-accent sm:text-xs">{seat.allIn && seat.stack === 0 ? "All-in" : coins(seat.stack)}</div>
       </div>
@@ -137,11 +139,13 @@ export interface TableProps {
   turnSeconds?: number;
   disconnected?: number[];
   onSit?: (seat: number) => void;
+  /** Tournament standings: eliminated players are shown as "Out · 4th". */
+  places?: Placing[];
   /** Rendered in the centre when there is no hand (e.g. "Waiting for players…"). */
   idleMessage?: React.ReactNode;
 }
 
-export function PokerTable({ view, deadline = null, turnSeconds = 30, disconnected = [], onSit, idleMessage }: TableProps) {
+export function PokerTable({ view, deadline = null, turnSeconds = 30, disconnected = [], onSit, idleMessage, places }: TableProps) {
   const hero = view.viewerSeat;
   const n = view.seats.length;
   const anchor = hero ?? 0;
@@ -189,7 +193,7 @@ export function PokerTable({ view, deadline = null, turnSeconds = 30, disconnect
                 <SeatBox
                   seat={seat} view={view} isHero={i === hero} deadline={deadline} turnSeconds={turnSeconds}
                   disconnected={disconnected.includes(i)} winner={wonBy.has(i) ? wonBy.get(i)! : null}
-                  handName={handNames.get(i)} compact={compact}
+                  handName={handNames.get(i)} compact={compact} place={places?.find((p) => p.uid === seat.id)?.place}
                 />
               ) : onSit && hero === null ? (
                 <button type="button" className="btn btn-sm border-dashed" onClick={() => onSit(i)}>Sit here</button>

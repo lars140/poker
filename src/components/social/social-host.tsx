@@ -7,7 +7,7 @@ import type { Invite } from "@/lib/poker/protocol";
 import { variantLabel } from "@/lib/poker/social";
 import { showLocalNotification } from "@/lib/push";
 import { navigate, usePath } from "@/lib/router";
-import { startSocial, stopSocial, useSocial } from "@/lib/social-store";
+import { consumeMatch, startSocial, stopSocial, useSocial } from "@/lib/social-store";
 import { dismissInviteById, respondToFriend } from "@/lib/training-client";
 
 /** Two short beeps. Browsers may refuse audio before the first click; that is fine. */
@@ -46,6 +46,14 @@ export function SocialHost() {
     startSocial();
     return () => stopSocial();
   }, []);
+
+  // A ranked or training tournament is ready: take the player to its table.
+  useEffect(() => {
+    if (!social.match) return;
+    const { roomId } = social.match;
+    consumeMatch();
+    navigate(`/training/live/${roomId}`);
+  }, [social.match]);
 
   // Announce things that arrive while the app is running.
   useEffect(() => {

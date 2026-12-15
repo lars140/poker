@@ -10,6 +10,7 @@ import { navigate } from "@/lib/router";
 import { ApiError } from "@/lib/session";
 import { createRoom, listRooms } from "@/lib/training-client";
 import { FriendsSection, JoinByCode } from "./friends";
+import { RankedSection } from "./ranked";
 
 const SIZES = Array.from({ length: 9 }, (_, k) => k + 2);
 // Each poll costs a few server requests, so: slow base rate, nothing while the tab is hidden, and slower still
@@ -35,6 +36,7 @@ export function TrainingLobby() {
     <div className="grid gap-8">
       <PageHeader title="Training Center" subtitle="Practice different poker variants with free Practice Coins — against bots or other players online." />
       <PracticeCoinsNote />
+      <RankedSection />
       <BotsSection />
       <LiveSection />
       <FriendsSection />

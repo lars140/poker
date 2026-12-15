@@ -1,13 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
+import { secureRng } from "../../src/lib/poker/cards";
 import { CODE_ALPHABET, CODE_LENGTH, normalizeCode, PVP_BLINDS, type ClientMessage, type HubMessage, type Person, type RoomSummary, type ServerMessage } from "../../src/lib/poker/protocol";
+import { applyTournament, applyTraining, MIN_PLAYERS, newProfile, rankInfo, type Change, type RankProfile } from "../../src/lib/poker/ranked";
+import { QueueBook, type QueueEntry, type SavedQueue } from "../../src/lib/poker/queue";
 import { Room, RoomError, type RoomSnapshot } from "../../src/lib/poker/room";
+import { blindsForLevel, RANKED_SPEC, TRAINING_SPEC, trainingEntrants, type Entrant, type TournamentResult, type TournamentSpec } from "../../src/lib/poker/tournament";
 import {
   assertUid, HubCore, removeFriend, respondToRequest, sendFriendRequest, sendInvite, SocialError,
   type Directory, type HubApi, type HubState, type PushItem, type RoomInfo,
 } from "../../src/lib/poker/social";
 import { signPushKey, verifyPushKey, verifyTicket } from "../../src/lib/poker/ticket";
 import { isPushEndpoint, sendPush } from "../../src/lib/poker/vapid";
-import { isVariantId, type VariantId } from "../../src/lib/poker/variants";
+import { isVariantId, VARIANTS, type VariantId } from "../../src/lib/poker/variants";
 
 // PrimePoker Training Center — live tables, friends and invitations.
 //   Worker (this file)  : verifies signed tickets, routes to Durable Objects. Not reachable from the internet
@@ -21,6 +25,7 @@ export interface Env {
   TABLE_ROOM: DurableObjectNamespace<TableRoom>;
   LOBBY: DurableObjectNamespace<Lobby>;
   HUB: DurableObjectNamespace<UserHub>;
+  RANKED: DurableObjectNamespace<Ranked>;
   TRAINING_SECRET: string;
   /** Web Push (optional): without these, invitations still arrive as popups while the app is open. */
   VAPID_PRIVATE_JWK?: string;
@@ -130,6 +135,30 @@ export default {
       const route = `${request.method} /${parts.join("/")}`;
       const hubOf = (uid: string) => env.HUB.get(env.HUB.idFromName(uid)) as unknown as UserHub;
 
+      // --- ranked ladder ---
+      if (first === "ranked") {
+        const ranked = env.RANKED.get(env.RANKED.idFromName("ranked"));
+        const variantOf = (v: unknown) => (isVariantId(v) ? v : null);
+        if (route === "GET /ranked/profile") return json(await ranked.profiles(me.uid, now));
+        if (route === "GET /ranked/leaderboard") {
+          const variant = variantOf(url.searchParams.get("variant"));
+          return variant ? json(await ranked.leaderboard(variant, me.uid, now)) : json({ error: "Choose a poker variant." }, 400);
+        }
+        if (route === "POST /ranked/queue") {
+          const variant = variantOf((await readBody()).variant);
+          return variant ? json({ queue: await ranked.joinQueue(me, variant, now) }) : json({ error: "Choose a poker variant." }, 400);
+        }
+        if (route === "POST /ranked/leave") {
+          await ranked.leaveQueue(me.uid, now);
+          return json({ ok: true });
+        }
+        if (route === "POST /ranked/training") {
+          const variant = variantOf((await readBody()).variant);
+          return variant ? json({ roomId: await ranked.startTraining(me, variant, now) }) : json({ error: "Choose a poker variant." }, 400);
+        }
+        return json({ error: "Not found." }, 404);
+      }
+
       if (route === "GET /social") {
         await dir(me.uid).identify(me);
         const state = await dir(me.uid).social(now);
@@ -221,6 +250,8 @@ interface LobbyEntry extends RoomSummary {
   private: boolean;
   /** Who may enter a private table: the creator, people who entered its code, people who were invited. */
   allowed: string[];
+  /** Ranked/training tournament: only its entrants, no invitations, no code. */
+  tournament?: boolean;
 }
 
 export class Lobby extends DurableObject<Env> {
@@ -316,11 +347,19 @@ export class Lobby extends DurableObject<Env> {
       return json({ roomId: r.id });
     }
 
+    // Ranked and training tournaments are created by the ranking service for exactly their entrants.
+    if (url.pathname === "/register" && request.method === "POST") {
+      const { id, name, variant, maxSeats, allowed, blinds } = (await request.json()) as { id: string; name: string; variant: VariantId; maxSeats: number; allowed: string[]; blinds: { smallBlind: number; bigBlind: number } };
+      rooms.set(id, { id, name, variant, maxSeats, seated: 0, ...blinds, playing: false, updatedAt: Date.now(), code: "", private: true, allowed, tournament: true });
+      await this.ctx.storage.put("rooms", rooms);
+      return json({ ok: true });
+    }
+
     // Used for invitations: the sender must have access, the invitee gets access.
     if (url.pathname === "/grant" && request.method === "POST") {
       const { id, from, to } = (await request.json()) as { id: string; from: string; to: string };
       const r = rooms.get(id);
-      if (!r) return json({ error: "Not found." }, 404);
+      if (!r || r.tournament) return json({ error: "Not found." }, 404);
       if (!this.mayEnter(r, from)) return json({ error: "No access." }, 403);
       if (!this.allow(r, to)) return json({ error: "No free guest places." }, 403);
       await this.ctx.storage.put("rooms", rooms);
@@ -359,6 +398,24 @@ export class TableRoom extends DurableObject<Env> {
     super(ctx, env);
     // Keep-alive pings are answered by the runtime without waking this object.
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  async initTournament(id: string, name: string, variant: VariantId, spec: TournamentSpec) {
+    const now = Date.now();
+    this.room = new Room(id, name, { variant, maxSeats: spec.entrants.length, ...blindsForLevel(spec.stack, 0), tournament: true }, now);
+    this.room.startTournament(spec, now);
+    await this.save();
+  }
+
+  /** Hands a finished tournament to the ranking service (once) and stores the rating changes in the room. */
+  private async report(room: Room) {
+    const result = room.result();
+    if (!result) return;
+    try {
+      room.setOutcome(await this.env.RANKED.get(this.env.RANKED.idFromName("ranked")).record(result, Date.now()));
+    } catch (e) {
+      console.error("Could not record the tournament result, will retry", e); // save() schedules a retry
+    }
   }
 
   async init(id: string, name: string, config: ConstructorParameters<typeof Room>[2], code: string) {
@@ -484,6 +541,7 @@ export class TableRoom extends DurableObject<Env> {
   /** Persists, schedules the next timer, pushes personalised state to everybody and updates the lobby. */
   private async afterChange(room: Room) {
     const now = Date.now();
+    await this.report(room);
     const chat = room.drainChat();
     for (const ws of this.ctx.getWebSockets()) {
       const who = ws.deserializeAttachment() as Attachment | null;
@@ -510,7 +568,8 @@ export class TableRoom extends DurableObject<Env> {
       await this.ctx.storage.put("room", room.snapshot());
       this.savedSnapshot = snapshot;
     }
-    const wake = room.nextWakeup();
+    // A finished tournament whose result could not be recorded is retried after 30 s.
+    const wake = room.nextWakeup() ?? (room.result() ? Date.now() + 30_000 : null);
     if (wake !== this.savedAlarm) {
       if (wake === null) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(Math.max(wake, Date.now() + 1));
@@ -602,11 +661,29 @@ export class UserHub extends DurableObject<Env> {
   /** The hub socket is one-way (server to browser): anything the client sends is ignored. */
   webSocketMessage() {}
 
+  /** Pushes a message (queue state, "your tournament is ready") to every open tab of this user. */
+  notify(message: HubMessage) {
+    for (const ws of this.ctx.getWebSockets()) this.send(ws, message);
+  }
+
   async webSocketClose(ws: WebSocket, code: number, reason: string) {
+    this.leftQueueIfGone(ws);
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
     } catch {
       /* already closed */
+    }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    this.leftQueueIfGone(ws);
+  }
+
+  /** Nobody is looking any more: do not keep this player in a ranked queue (they would miss the match). */
+  private leftQueueIfGone(closing: WebSocket) {
+    const uid = this.core?.state.uid;
+    if (uid && this.ctx.getWebSockets().every((s) => s === closing)) {
+      this.ctx.waitUntil(this.env.RANKED.get(this.env.RANKED.idFromName("ranked")).leaveQueue(uid, Date.now()).catch(() => undefined));
     }
   }
 
@@ -646,5 +723,179 @@ export class UserHub extends DurableObject<Env> {
       }
     }
     if (dropped) await this.commit(false);
+  }
+}
+
+// --- Ranked ladder: ratings, leaderboard, queue, tournaments -------------------------------------------
+
+interface StoredProfile extends RankProfile {
+  uid: string;
+  name: string;
+}
+const profileKey = (variant: VariantId, uid: string) => `p:${variant}:${uid}`;
+const userError = (message: string) => new Error(`${SOCIAL_MARK} ${message}`);
+const VARIANT_IDS = Object.keys(VARIANTS) as VariantId[];
+
+export class Ranked extends DurableObject<Env> {
+  private book: QueueBook | null = null;
+  private board = new Map<string, { at: number; rows: StoredProfile[] }>();
+
+  private async loadBook() {
+    this.book ??= new QueueBook(await this.ctx.storage.get<SavedQueue>("queues"));
+    return this.book;
+  }
+
+  /** Persists the queue and schedules the alarm for the next countdown. */
+  private async saveBook() {
+    const book = this.book!;
+    await this.ctx.storage.put("queues", book.save());
+    const due = book.nextDue();
+    if (due !== null) await this.ctx.storage.setAlarm(Math.max(due, Date.now() + 1));
+    else await this.ctx.storage.deleteAlarm();
+  }
+
+  private async getProfile(variant: VariantId, uid: string, name = "Player", now = Date.now()): Promise<StoredProfile> {
+    return (await this.ctx.storage.get<StoredProfile>(profileKey(variant, uid))) ?? { ...newProfile(now), uid, name };
+  }
+
+  private hub(uid: string) {
+    return this.env.HUB.get(this.env.HUB.idFromName(uid));
+  }
+
+  // --- profiles and leaderboard ---
+
+  async profiles(uid: string, now: number) {
+    const rows = await Promise.all(VARIANT_IDS.map((v) => this.getProfile(v, uid, "Player", now)));
+    const book = await this.loadBook();
+    const queued = book.where(uid)[0] as VariantId | undefined;
+    return {
+      variants: Object.fromEntries(VARIANT_IDS.map((v, i) => [v, { ...rankInfo(rows[i]), games: rows[i].games, wins: rows[i].wins, podiums: rows[i].podiums, bestRank: rows[i].bestRank, lastDelta: Math.round(rows[i].lastDelta), shield: rows[i].shield }])),
+      queue: queued ? book.state(queued) : null,
+    };
+  }
+
+  async leaderboard(variant: VariantId, uid: string, now: number) {
+    let cached = this.board.get(variant);
+    if (!cached || now - cached.at > 15_000) {
+      const all = await this.ctx.storage.list<StoredProfile>({ prefix: `p:${variant}:` });
+      cached = { at: now, rows: [...all.values()].filter((p) => p.games > 0).sort((a, b) => b.rating - a.rating || b.wins - a.wins) };
+      this.board.set(variant, cached);
+    }
+    const view = (p: StoredProfile, i: number) => ({ position: i + 1, uid: p.uid, name: p.name, rank: p.rank, rating: Math.round(p.rating), games: p.games, wins: p.wins });
+    const mineAt = cached.rows.findIndex((p) => p.uid === uid);
+    return { top: cached.rows.slice(0, 20).map(view), me: mineAt >= 0 ? view(cached.rows[mineAt], mineAt) : null, players: cached.rows.length };
+  }
+
+  // --- tournaments ---
+
+  private async createRoom(variant: VariantId, spec: TournamentSpec): Promise<string> {
+    const id = crypto.randomUUID().replaceAll("-", "").slice(0, 10);
+    const name = `${spec.kind === "training" ? "Training" : "Ranked"} · ${VARIANTS[variant].short}`;
+    await this.env.TABLE_ROOM.get(this.env.TABLE_ROOM.idFromName(id)).initTournament(id, name, variant, spec);
+    await this.env.LOBBY.get(this.env.LOBBY.idFromName("lobby")).fetch("https://lobby/register", {
+      method: "POST",
+      body: JSON.stringify({ id, name, variant, maxSeats: spec.entrants.length, allowed: spec.entrants.filter((e) => !e.bot).map((e) => e.uid), blinds: blindsForLevel(spec.stack, 0) }),
+    });
+    return id;
+  }
+
+  /** One human against five bots; only for players who are still in the Training rank. */
+  async startTraining(me: Person, variant: VariantId, now: number): Promise<string> {
+    const profile = await this.getProfile(variant, me.uid, me.name, now);
+    if (profile.rank !== 1) throw userError("You have finished Training in this variant. Real tournaments are next.");
+    const entrants = trainingEntrants(me, (n) => secureRng(n));
+    const roomId = await this.createRoom(variant, { kind: "training", ...TRAINING_SPEC, entrants });
+    await this.hub(me.uid).notify({ type: "match", roomId, variant, kind: "training" });
+    return roomId;
+  }
+
+  // --- queue ---
+
+  async joinQueue(me: Person, variant: VariantId, now: number) {
+    const book = await this.loadBook();
+    const profile = await this.getProfile(variant, me.uid, me.name, now);
+    if (profile.rank < 2) throw userError("Finish the Training rank first. It is played against bots and takes a few tournaments.");
+    const touched = [...new Set([...book.join(variant, { uid: me.uid, name: me.name, at: now }), variant])] as VariantId[];
+    touched.forEach((v) => book.refresh(v, now));
+    await this.settle(touched, now);
+    await this.saveBook();
+    return book.state(variant);
+  }
+
+  async leaveQueue(uid: string, now: number) {
+    const book = await this.loadBook();
+    const was = book.leave(uid) as VariantId[];
+    if (!was.length) return;
+    was.forEach((v) => book.refresh(v, now));
+    await this.settle(was, now);
+    await this.saveBook();
+    await this.hub(uid).notify({ type: "queue", state: null }).catch(() => undefined);
+  }
+
+  /** Starts the tournaments that are ready, tells everybody still waiting how the line looks now. */
+  private async settle(variants: VariantId[], now: number) {
+    for (const v of variants) {
+      if (this.book!.ready(v, now)) await this.start(v, now);
+      else await this.broadcast(v);
+    }
+  }
+
+  private async broadcast(variant: VariantId) {
+    const state = this.book!.state(variant);
+    await Promise.all(this.book!.list(variant).map((e) => this.hub(e.uid).notify({ type: "queue", state }).catch(() => undefined)));
+  }
+
+  private async start(variant: VariantId, now: number) {
+    const book = this.book!;
+    // Only people who still have the app open take part: somebody who closed it would just be timed out of the tournament.
+    const checked = await Promise.all(book.list(variant).map(async (e) => ((await this.hub(e.uid).isOnline().catch(() => false)) ? e : null)));
+    const players = book.take(variant, checked.filter((e): e is QueueEntry => e !== null), now);
+    if (!players) return this.broadcast(variant);
+    // Random seats.
+    const seats: Entrant[] = players.map((p) => ({ uid: p.uid, name: p.name }));
+    for (let i = seats.length - 1; i > 0; i--) {
+      const j = secureRng(i + 1);
+      [seats[i], seats[j]] = [seats[j], seats[i]];
+    }
+    const roomId = await this.createRoom(variant, { kind: "ranked", ...RANKED_SPEC, entrants: seats });
+    await Promise.all(players.map(async (p) => {
+      await this.hub(p.uid).notify({ type: "queue", state: null }).catch(() => undefined);
+      await this.hub(p.uid).notify({ type: "match", roomId, variant, kind: "ranked" }).catch(() => undefined);
+    }));
+    await this.broadcast(variant); // whoever is left in the line
+  }
+
+  async alarm() {
+    const book = await this.loadBook();
+    const now = Date.now();
+    for (const v of VARIANT_IDS) if (book.ready(v, now)) await this.start(v, now);
+    await this.saveBook();
+  }
+
+  // --- results ---
+
+  /** Applies a finished tournament to the ratings. Safe to call again for the same room (returns the stored result). */
+  async record(result: TournamentResult, now: number): Promise<Change[]> {
+    const done = (await this.ctx.storage.get<{ roomId: string; changes: Change[] }[]>("done")) ?? [];
+    const known = done.find((d) => d.roomId === result.roomId);
+    if (known) return known.changes;
+
+    const humans = result.places.filter((p) => !p.bot);
+    const profiles = await Promise.all(humans.map((h) => this.getProfile(result.variant, h.uid, h.name, now)));
+    const updates: { uid: string; name: string; profile: RankProfile; change: Change }[] = [];
+    if (result.kind === "training") {
+      humans.forEach((h, i) => {
+        const r = applyTraining(profiles[i], h.place, now);
+        updates.push({ uid: h.uid, name: h.name, profile: r.profile, change: { ...r.change, uid: h.uid } });
+      });
+    } else if (humans.length >= MIN_PLAYERS) {
+      const ranked = applyTournament(humans.map((h, i) => ({ uid: h.uid, profile: profiles[i], place: h.place })), now);
+      ranked.forEach((r, i) => updates.push({ uid: r.uid, name: humans[i].name, profile: r.profile, change: { ...r.change, uid: r.uid } }));
+    }
+    await this.ctx.storage.put(Object.fromEntries(updates.map((u) => [profileKey(result.variant, u.uid), { ...u.profile, uid: u.uid, name: u.name } satisfies StoredProfile])));
+    const changes = updates.map((u) => u.change);
+    await this.ctx.storage.put("done", [{ roomId: result.roomId, changes }, ...done].slice(0, 100));
+    this.board.delete(result.variant);
+    return changes;
   }
 }

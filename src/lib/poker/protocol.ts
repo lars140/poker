@@ -62,8 +62,22 @@ export interface SocialState {
   invites: Invite[];
 }
 
-/** Sent over a user's hub socket whenever anything about their friends or invitations changes. */
-export type HubMessage = { type: "social"; state: SocialState };
+/** Where a player stands in a ranked queue. */
+export interface QueueState {
+  variant: VariantId;
+  /** Players waiting for this variant, including you. */
+  size: number;
+  min: number;
+  max: number;
+  /** Epoch ms when the tournament starts with whoever is there, or null while fewer than `min` are waiting. */
+  startsAt: number | null;
+}
+
+/** Sent over a user's hub socket: friends and invitations, the ranked queue, and "your tournament is ready". */
+export type HubMessage =
+  | { type: "social"; state: SocialState }
+  | { type: "queue"; state: QueueState | null }
+  | { type: "match"; roomId: string; variant: VariantId; kind: "training" | "ranked" };
 
 export const INVITE_TTL_MS = 10 * 60_000;
 /** Alphabet without 0/O/1/I so codes can be read out loud. */

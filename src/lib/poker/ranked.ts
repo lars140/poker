@@ -189,3 +189,23 @@ export function applyTournament(entries: Entry[], now: number): { profile: RankP
 
 /** Per-variant profile map as kept by the ranking service. */
 export type Ratings = Partial<Record<VariantId, RankProfile>>;
+
+/** What the ladder page shows per variant (computed by the ranking service). */
+export interface RankedStats extends RankInfo {
+  games: number;
+  wins: number;
+  podiums: number;
+  bestRank: number;
+  lastDelta: number;
+  shield: number;
+}
+
+export interface LeaderboardRow {
+  position: number;
+  uid: string;
+  name: string;
+  rank: number;
+  rating: number;
+  games: number;
+  wins: number;
+}

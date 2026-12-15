@@ -1,7 +1,8 @@
 "use client";
 
 import { API_URL } from "@/lib/config";
-import type { RoomSummary, SocialState } from "@/lib/poker/protocol";
+import type { QueueState, RoomSummary, SocialState } from "@/lib/poker/protocol";
+import type { LeaderboardRow, RankedStats } from "@/lib/poker/ranked";
 import type { VariantId } from "@/lib/poker/variants";
 import { ApiError, apiRequest, sessionToken } from "@/lib/session";
 
@@ -105,3 +106,25 @@ export function roomSocketUrl(roomId: string, ticket: string) {
   url.searchParams.set("ticket", ticket);
   return url.toString();
 }
+
+// --- ranked ladder -------------------------------------------------------------------------------
+
+export interface RankedProfileResponse {
+  variants: Record<VariantId, RankedStats>;
+  queue: QueueState | null;
+}
+
+export const getRankedProfile = () =>
+  withPass((pass) => apiRequest<RankedProfileResponse>("GET", "/api/training/ranked/profile", undefined, authed(pass)));
+
+export const getLeaderboard = (variant: VariantId) =>
+  withPass((pass) => apiRequest<{ top: LeaderboardRow[]; me: LeaderboardRow | null; players: number }>("GET", `/api/training/ranked/leaderboard?variant=${variant}`, undefined, authed(pass)));
+
+export const joinRankedQueue = (variant: VariantId) =>
+  withPass((pass) => apiRequest<{ queue: QueueState }>("POST", "/api/training/ranked/queue", { variant }, authed(pass)));
+
+export const leaveRankedQueue = () =>
+  withPass((pass) => apiRequest<{ ok: true }>("POST", "/api/training/ranked/leave", {}, authed(pass)));
+
+export const startTrainingTournament = (variant: VariantId) =>
+  withPass((pass) => apiRequest<{ roomId: string }>("POST", "/api/training/ranked/training", { variant }, authed(pass)));

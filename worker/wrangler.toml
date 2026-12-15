@@ -18,6 +18,11 @@ class_name = "Lobby"
 name = "HUB"
 class_name = "UserHub"
 
+# Ratings, leaderboard and the ranked queue (one instance).
+[[durable_objects.bindings]]
+name = "RANKED"
+class_name = "Ranked"
+
 # SQLite-backed Durable Objects are available on the Workers free plan.
 [[migrations]]
 tag = "v1"
@@ -26,6 +31,10 @@ new_sqlite_classes = ["TableRoom", "Lobby"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["UserHub"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Ranked"]
 
 [vars]
 # Contact URL sent to push services with each notification (RFC 8292 "sub"). The site address, not a personal address.

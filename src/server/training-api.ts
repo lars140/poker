@@ -13,6 +13,7 @@ import { signTicket, TICKET_TTL_MS, verifyTicket } from "../lib/poker/ticket";
 //   POST /hub/ticket         X-Training-Pass         -> { ticket }   for the personal notification socket
 //   GET  /hub/ws             ?ticket=                -> WebSocket    (friend requests and invitations arrive here)
 //   GET  /social, POST /friends/*, /invites*, /push/*              -> friends, invitations, Web Push
+//   GET  /ranked/profile|leaderboard, POST /ranked/queue|leave|training -> ranked ladder
 //   POST /friends/request    Bearer + X-Training-Pass {username}    -> the username is resolved here, from the league
 //                                                                      accounts, so a client can never name an id itself
 
@@ -43,6 +44,7 @@ export interface Accounts {
 const FORWARDS = new Set([
   "GET /social", "POST /friends/respond", "POST /friends/remove", "POST /invites", "POST /invites/dismiss",
   "GET /push/key", "POST /push/subscribe", "POST /push/unsubscribe", "POST /rooms/join",
+  "GET /ranked/profile", "GET /ranked/leaderboard", "POST /ranked/queue", "POST /ranked/leave", "POST /ranked/training",
 ]);
 
 /** The part of the Workers Cache API that is used here (caches.default). */

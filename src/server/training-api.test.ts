@@ -131,6 +131,8 @@ describe("training API", () => {
       ["GET", "/api/training/social?presence=1"], ["POST", "/api/training/friends/respond"], ["POST", "/api/training/friends/remove"],
       ["POST", "/api/training/invites"], ["POST", "/api/training/invites/dismiss"], ["GET", "/api/training/push/key"],
       ["POST", "/api/training/push/subscribe"], ["POST", "/api/training/push/unsubscribe"], ["POST", "/api/training/rooms/join"],
+      ["GET", "/api/training/ranked/profile"], ["GET", "/api/training/ranked/leaderboard?variant=nlhe"], ["POST", "/api/training/ranked/queue"],
+      ["POST", "/api/training/ranked/leave"], ["POST", "/api/training/ranked/training"],
     ];
     for (const [method, path] of routes) expect((await t.call(method, path, method === "POST" ? { body: "{}" } : {})).status, `${method} ${path} without pass`).toBe(401);
     expect(t.calls).toHaveLength(0);

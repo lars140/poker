@@ -15,6 +15,7 @@ import { navigate } from "@/lib/router";
 import { ApiError } from "@/lib/session";
 import { roomSocketUrl, roomTicket } from "@/lib/training-client";
 import { InviteFriends } from "./friends";
+import { TournamentHud, TournamentResultCard } from "./ranked";
 
 type StateMessage = Extract<ServerMessage, { type: "state" }>;
 type Status = "connecting" | "open" | "reconnecting" | "missing" | "forbidden";
@@ -121,9 +122,13 @@ export function LiveRoom({ roomId }: { roomId: string }) {
   const hero = heroSeat !== null ? view.seats[heroSeat] : null;
   const deadline = state.deadline ? state.deadline + skew : null;
   const handRunning = !!view.hand && view.hand.phase !== "complete";
-  const canRebuy = hero && hero.stack === 0 && !(handRunning && hero.inHand);
+  const tournament = state.tournament;
+  const canRebuy = !tournament && hero && hero.stack === 0 && !(handRunning && hero.inHand);
 
   const leave = () => {
+    // Leaving a running tournament forfeits it: the player finishes in the lowest place still open.
+    if (tournament && !tournament.finished && hero && !tournament.places.some((p) => p.uid === state.you.userId)
+      && !window.confirm("Leave the tournament? You will finish in the lowest place still open.")) return;
     send({ type: "leave" });
     navigate("/training");
   };
@@ -131,30 +136,33 @@ export function LiveRoom({ roomId }: { roomId: string }) {
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="btn btn-sm" onClick={leave}><ArrowLeft size={14} aria-hidden />Leave table</button>
+        <button type="button" className="btn btn-sm" onClick={leave}><ArrowLeft size={14} aria-hidden />{tournament && !tournament.finished ? "Forfeit" : "Leave table"}</button>
         <h1 className="text-lg font-bold sm:text-xl">{state.roomName}</h1>
         <span className="badge badge-accent">{VARIANTS[view.config.variant].short}</span>
-        <span className="badge">{view.seats.filter(Boolean).length}/{view.seats.length} seated</span>
+        {!tournament && <span className="badge">{view.seats.filter(Boolean).length}/{view.seats.length} seated</span>}
         <span className="badge">Blinds {view.config.smallBlind}/{view.config.bigBlind}</span>
         <span className="badge badge-accent">Practice Coins</span>
-        {state.code && <TableCode code={state.code} />}
+        {state.code && !tournament && <TableCode code={state.code} />}
         {status !== "open" && <span className="badge badge-warn"><WifiOff size={12} aria-hidden className="mr-1" />Reconnecting…</span>}
-        {hero && (
+        {hero && !tournament && (
           <button type="button" className="btn btn-sm ml-auto" aria-pressed={hero.sittingOut} onClick={() => send({ type: "sitOut", value: !hero.sittingOut })}>
             {hero.sittingOut ? "I'm back" : "Sit out next hand"}
           </button>
         )}
       </div>
 
+      {tournament && <TournamentHud t={tournament} />}
+
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="grid min-w-0 gap-3">
           <PokerTable
-            view={view} deadline={deadline} turnSeconds={TURN_SECONDS} disconnected={state.disconnected}
-            onSit={(seat) => send({ type: "sit", seat })}
-            idleMessage={<NextHand at={state.nextHandAt ? state.nextHandAt + skew : null} players={view.seats.filter((s) => s && !s.sittingOut && s.stack > 0).length} />}
+            view={view} deadline={deadline} turnSeconds={tournament ? 25 : TURN_SECONDS} disconnected={state.disconnected}
+            onSit={tournament ? undefined : (seat) => send({ type: "sit", seat })} places={tournament?.places}
+            idleMessage={tournament ? (tournament.finished ? "The tournament is over." : <NextHand at={state.nextHandAt ? state.nextHandAt + skew : null} players={tournament.alive} />) : <NextHand at={state.nextHandAt ? state.nextHandAt + skew : null} players={view.seats.filter((s) => s && !s.sittingOut && s.stack > 0).length} />}
           />
           <ResultBanner view={view} />
-          {canRebuy ? (
+          {tournament?.finished && hero && <TournamentResultCard t={tournament} me={state.you.userId} onLobby={() => navigate("/training")} />}
+          {tournament?.finished && !hero ? null : canRebuy ? (
             <div className="card flex flex-wrap items-center gap-3">
               <p className="flex-1 text-sm">You are out of Practice Coins.</p>
               <button type="button" className="btn btn-primary" onClick={() => send({ type: "rebuy" })}>Rebuy {coins(PVP_STARTING_STACK)}</button>
@@ -165,7 +173,7 @@ export function LiveRoom({ roomId }: { roomId: string }) {
           {error && <Alert>{error}</Alert>}
         </div>
         <aside className="grid content-start gap-4">
-          <InviteFriends roomId={roomId} />
+          {!tournament && <InviteFriends roomId={roomId} />}
           <Chat lines={chat} onSend={(text) => send({ type: "chat", text })} onEmote={(emote) => send({ type: "emote", emote })} />
           <HandHistory hands={history} heroSeat={heroSeat} />
         </aside>
