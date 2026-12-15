@@ -1,0 +1,13 @@
+# Security headers for the static website (Cloudflare Pages). API responses set their own headers in the functions.
+# The Content-Security-Policy is deliberately limited to directives that cannot break the app: the exported Next.js
+# pages need inline scripts, so script-src is not restricted here.
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Content-Security-Policy: frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'
+
+# A new service worker must be picked up promptly.
+/sw.js
+  Cache-Control: no-cache

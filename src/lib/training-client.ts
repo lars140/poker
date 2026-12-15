@@ -78,7 +78,7 @@ export const pushKey = () =>
   withPass((pass) => apiRequest<{ key: string | null }>("GET", "/api/training/push/key", undefined, authed(pass)));
 
 export const savePushSubscription = (endpoint: string, key: string) =>
-  withPass((pass) => apiRequest<{ ok: true }>("POST", "/api/training/push/subscribe", { endpoint, key }, authed(pass)));
+  withPass((pass) => apiRequest<{ ok: true; key: string }>("POST", "/api/training/push/subscribe", { endpoint, key }, authed(pass)));
 
 export const dropPushSubscription = (endpoint: string) =>
   withPass((pass) => apiRequest<{ ok: true }>("POST", "/api/training/push/unsubscribe", { endpoint }, authed(pass)));
@@ -93,9 +93,6 @@ export function hubSocketUrl(ticket: string) {
   url.searchParams.set("ticket", ticket);
   return url.toString();
 }
-
-/** The user id inside the current pass (needed to build the push key); fetched with the first session call. */
-export const myUid = () => withPass((pass) => Promise.resolve(JSON.parse(atob(pass.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))).uid as string));
 
 /** A short-lived (60 s) signed ticket for one table. It authenticates the WebSocket without putting the session token in a URL. */
 export const roomTicket = (roomId: string) =>

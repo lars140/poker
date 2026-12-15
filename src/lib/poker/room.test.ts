@@ -123,6 +123,12 @@ describe("live room", () => {
     expect(room.table.seats[0]!.stack).toBe(PVP_STARTING_STACK);
   });
 
+  it("reports an impossible seat as a normal player error, not a server error", () => {
+    const room = make();
+    for (const seat of [99, -1, 1.5]) expect(() => room.handle("a", "a", { type: "sit", seat }, 0)).toThrow(RoomError);
+    expect(room.seatOf("a")).toBeNull();
+  });
+
   it("sanitises and rate-limits chat, and only accepts known emotes", () => {
     const room = seated(["a", "b"]);
     room.drainChat();

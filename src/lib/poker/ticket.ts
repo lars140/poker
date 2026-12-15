@@ -42,3 +42,28 @@ export async function verifyTicket(token: string | null | undefined, secret: str
     return null;
   }
 }
+
+// --- push keys ---------------------------------------------------------------------------------
+// A push key is "<uid>.<random>.<signature>". The server signs it when a subscription is stored, so the service
+// worker's unauthenticated "what is waiting for me?" call can be rejected by checking the signature alone,
+// without waking any per-user object. Anyone can send garbage; garbage costs one HMAC check.
+
+const pushMac = async (uid: string, random: string, secret: string) =>
+  b64(new Uint8Array(await crypto.subtle.sign("HMAC", await key(secret, "sign"), encoder.encode(`push:${uid}.${random}`))));
+
+export async function signPushKey(uid: string, random: string, secret: string): Promise<string> {
+  return `${uid}.${random}.${await pushMac(uid, random, secret)}`;
+}
+
+/** Returns the uid the key was issued for, or null if the key is malformed or was not issued by this server. */
+export async function verifyPushKey(pushKey: string | null | undefined, secret: string): Promise<string | null> {
+  if (!pushKey || !secret || pushKey.length > 200) return null;
+  const [uid, random, mac, extra] = pushKey.split(".");
+  if (!uid || !random || !mac || extra !== undefined) return null;
+  try {
+    const ok = await crypto.subtle.verify("HMAC", await key(secret, "verify"), unb64(mac), encoder.encode(`push:${uid}.${random}`));
+    return ok ? uid : null;
+  } catch {
+    return null;
+  }
+}

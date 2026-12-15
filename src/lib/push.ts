@@ -1,6 +1,6 @@
 "use client";
 
-import { dropPushSubscription, myUid, pushKey, savePushSubscription } from "@/lib/training-client";
+import { dropPushSubscription, pushKey, savePushSubscription } from "@/lib/training-client";
 
 // Browser side of Web Push. The service worker (public/sw.js) shows the notification; the key stored here lets it
 // ask the server what to show, without any login in the worker.
@@ -69,10 +69,10 @@ export async function enablePush(): Promise<void> {
   let sub = await reg.pushManager.getSubscription();
   if (!sub) sub = await reg.pushManager.subscribe(options);
 
-  const secret = `${await myUid()}.${randomHex(24)}`;
-  await put("pushKey", secret);
+  // The browser supplies randomness; the server binds it to this account, signs it and sends the final key back.
   try {
-    await savePushSubscription(sub.endpoint, secret);
+    const { key: signed } = await savePushSubscription(sub.endpoint, randomHex(24));
+    await put("pushKey", signed);
   } catch (e) {
     await sub.unsubscribe().catch(() => undefined);
     await put("pushKey", null);

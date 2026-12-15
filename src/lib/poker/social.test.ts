@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { INVITE_TTL_MS } from "./protocol";
 import {
-  HubCore, LIMITS, removeFriend, respondToRequest, sendFriendRequest, sendInvite, SocialError,
+  HubCore, INVITE_COOLDOWN_MS, LIMITS, MUTE_MS, removeFriend, respondToRequest, sendFriendRequest, sendInvite, SocialError,
   type Directory, type HubApi, type RoomInfo,
 } from "./social";
 
@@ -88,6 +88,54 @@ describe("friends", () => {
   });
 });
 
+describe("abuse protection", () => {
+  it("never accepts ids that could tamper with object internals", async () => {
+    const w = world();
+    const evil = { uid: "__proto__", name: "Evil" };
+    await expect(sendFriendRequest(w.dir, ann, evil, NOW)).rejects.toThrow(/Invalid player/);
+    await expect(sendFriendRequest(w.dir, evil, ann, NOW)).rejects.toThrow(/Invalid player/);
+    await expect(respondToRequest(w.dir, ann, "__proto__", true, NOW)).rejects.toThrow(/no such friend request/);
+    const hub = w.core("a");
+    expect(hub.isFriend("__proto__")).toBe(false);
+    expect(hub.isFriend("constructor")).toBe(false);
+    expect(Object.getPrototypeOf(hub.state.friends)).toBe(Object.prototype);
+    expect(Object.keys(hub.state.friends)).toEqual([]);
+  });
+
+  it("repeating a friend request does not notify again", async () => {
+    const w = world();
+    await sendFriendRequest(w.dir, ann, ben, NOW);
+    const before = JSON.stringify(w.core("b").state);
+    for (let i = 1; i <= 5; i++) await sendFriendRequest(w.dir, ann, ben, NOW + i * 1000);
+    expect(JSON.stringify(w.core("b").state)).toBe(before); // identical state: nothing changes, so no popup, no push
+  });
+
+  it("an ignored sender is muted for 30 days and cannot make the person's phone buzz again", async () => {
+    const w = world();
+    await sendFriendRequest(w.dir, ann, ben, NOW);
+    await respondToRequest(w.dir, ben, "a", false, NOW + 1);
+    const after = JSON.stringify(w.core("b").state);
+    expect(await sendFriendRequest(w.dir, ann, ben, NOW + 1000)).toBe("pending"); // looks normal to the sender
+    expect(w.core("b").social(NOW + 1000).incoming).toEqual([]);
+    expect(JSON.stringify(w.core("b").state)).toBe(after);
+    // ...but not forever.
+    await sendFriendRequest(w.dir, ann, ben, NOW + MUTE_MS + 10);
+    expect(w.core("b").social(NOW + MUTE_MS + 10).incoming.map((r) => r.uid)).toEqual(["a"]);
+  });
+
+  it("a friend cannot spam invitations", async () => {
+    const w = world();
+    await sendFriendRequest(w.dir, ann, ben, NOW);
+    await respondToRequest(w.dir, ben, "a", true, NOW);
+    const grant = async () => ({ roomId: "room1", roomName: "T", variant: "nlhe" as const, code: "ABC234" });
+    let n = 0;
+    await sendInvite(w.dir, ann, "b", "room1", grant, NOW, () => `i${++n}`);
+    await expect(sendInvite(w.dir, ann, "b", "room1", grant, NOW + 1000, () => `i${++n}`)).rejects.toThrow(/wait a few seconds/);
+    await sendInvite(w.dir, ann, "b", "room1", grant, NOW + INVITE_COOLDOWN_MS + 1, () => `i${++n}`);
+    expect(w.core("b").social(NOW + INVITE_COOLDOWN_MS + 2).invites).toHaveLength(1);
+  });
+});
+
 describe("invitations", () => {
   const info: RoomInfo = { roomId: "room1", roomName: "Table K7QD", variant: "nlhe", code: "K7QD2M" };
   const grant = async () => info;
@@ -110,9 +158,10 @@ describe("invitations", () => {
   it("does not stack repeated invitations to the same table and expires old ones", async () => {
     const w = world();
     await friends(w);
-    for (let i = 0; i < 5; i++) await sendInvite(w.dir, ann, "b", "room1", grant, NOW + i, id);
-    expect(w.core("b").social(NOW + 10).invites).toHaveLength(1);
-    expect(w.core("b").social(NOW + INVITE_TTL_MS + 100).invites).toHaveLength(0);
+    for (let i = 0; i < 5; i++) await sendInvite(w.dir, ann, "b", "room1", grant, NOW + i * (INVITE_COOLDOWN_MS + 1), id);
+    const end = NOW + 4 * (INVITE_COOLDOWN_MS + 1);
+    expect(w.core("b").social(end + 10).invites).toHaveLength(1);
+    expect(w.core("b").social(end + INVITE_TTL_MS + 100).invites).toHaveLength(0);
   });
 
   it("does not deliver an invitation when the lobby refuses access", async () => {
@@ -130,9 +179,9 @@ describe("invitations", () => {
     const invite = w.core("b").social(NOW).invites[0];
     w.core("b").dismissInvite(invite.id);
     expect(w.core("b").social(NOW).invites).toEqual([]);
-    await sendInvite(w.dir, ann, "b", "room1", grant, NOW, id);
+    await sendInvite(w.dir, ann, "b", "room1", grant, NOW + INVITE_COOLDOWN_MS + 1, id);
     await removeFriend(w.dir, ann, "b");
-    expect(w.core("b").social(NOW).invites).toEqual([]);
+    expect(w.core("b").social(NOW + INVITE_COOLDOWN_MS + 1).invites).toEqual([]);
   });
 
   it("push: a service worker only gets notifications with the right key", async () => {

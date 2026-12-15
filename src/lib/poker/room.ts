@@ -131,6 +131,16 @@ export class Room {
   // --- messages -----------------------------------------------------------------
 
   handle(userId: string, name: string, message: ClientMessage, now: number) {
+    try {
+      this.dispatch(userId, name, message, now);
+    } catch (e) {
+      // Rule violations (taking a seat that does not exist, ...) are the player's mistake, not a server error.
+      if (e instanceof PokerError) throw new RoomError(e.message);
+      throw e;
+    }
+  }
+
+  private dispatch(userId: string, name: string, message: ClientMessage, now: number) {
     switch (message.type) {
       case "ping":
         return;

@@ -62,6 +62,7 @@ export async function sendPush(
   try {
     const res = await doFetch(endpoint, {
       method: "POST",
+      redirect: "manual", // a push service never needs to redirect us; never follow one anywhere
       headers: { Authorization: await vapidAuthorization(endpoint, keys, subject, nowMs), TTL: "600", Urgency: "high", "Content-Length": "0" },
     });
     if (res.status === 404 || res.status === 410) return "gone";

@@ -2,10 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import { CODE_ALPHABET, CODE_LENGTH, normalizeCode, PVP_BLINDS, type ClientMessage, type HubMessage, type Person, type RoomSummary, type ServerMessage } from "../../src/lib/poker/protocol";
 import { Room, RoomError, type RoomSnapshot } from "../../src/lib/poker/room";
 import {
-  HubCore, removeFriend, respondToRequest, sendFriendRequest, sendInvite, SocialError,
+  assertUid, HubCore, removeFriend, respondToRequest, sendFriendRequest, sendInvite, SocialError,
   type Directory, type HubApi, type HubState, type PushItem, type RoomInfo,
 } from "../../src/lib/poker/social";
-import { verifyTicket } from "../../src/lib/poker/ticket";
+import { signPushKey, verifyPushKey, verifyTicket } from "../../src/lib/poker/ticket";
 import { isPushEndpoint, sendPush } from "../../src/lib/poker/vapid";
 import { isVariantId, type VariantId } from "../../src/lib/poker/variants";
 
@@ -29,6 +29,7 @@ export interface Env {
 }
 
 const MAX_SOCKETS_PER_ROOM = 60;
+const MAX_HUB_SOCKETS = 8;
 const MAX_MESSAGE_BYTES = 2048;
 const MAX_ROOMS = 200;
 const MAX_ROOMS_PER_CREATOR = 3;
@@ -140,18 +141,21 @@ export default {
         const b = await readBody();
         const uid = str(b.uid), name = str(b.name, 60);
         if (!uid || !name) return json({ error: "Invalid request." }, 400);
+        assertUid(uid);
         return json({ result: await sendFriendRequest(dir, me, { uid, name }, now) });
       }
       if (route === "POST /friends/respond") {
         const b = await readBody();
         const uid = str(b.uid);
         if (!uid || typeof b.accept !== "boolean") return json({ error: "Invalid request." }, 400);
+        assertUid(uid);
         await respondToRequest(dir, me, uid, b.accept, now);
         return json({ ok: true });
       }
       if (route === "POST /friends/remove") {
         const uid = str((await readBody()).uid);
         if (!uid) return json({ error: "Invalid request." }, 400);
+        assertUid(uid);
         await removeFriend(dir, me, uid);
         return json({ ok: true });
       }
@@ -159,6 +163,7 @@ export default {
         const b = await readBody();
         const uid = str(b.uid), roomId = str(b.roomId, 32);
         if (!uid || !roomId) return json({ error: "Invalid request." }, 400);
+        assertUid(uid);
         const grant = async (id: string, from: string, to: string): Promise<RoomInfo> => {
           const res = await lobby.fetch("https://lobby/grant", { method: "POST", body: JSON.stringify({ id, from, to }) });
           if (!res.ok) throw new SocialError(res.status === 404 ? "That table no longer exists." : "You are not at that table.");
@@ -176,11 +181,13 @@ export default {
       if (route === "GET /push/key") return json({ key: env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK ? env.VAPID_PUBLIC_KEY : null });
       if (route === "POST /push/subscribe") {
         const b = await readBody();
-        const key = str(b.key, 120);
-        if (!isPushEndpoint(b.endpoint) || !key || !key.startsWith(`${me.uid}.`)) return json({ error: "Invalid subscription." }, 400);
+        // The browser contributes randomness; the server binds it to this account and signs it.
+        const random = str(b.key, 64);
+        if (!isPushEndpoint(b.endpoint) || !random || !/^[A-Za-z0-9]{16,64}$/.test(random)) return json({ error: "Invalid subscription." }, 400);
+        const key = await signPushKey(me.uid, random, env.TRAINING_SECRET);
         await dir(me.uid).identify(me);
         await hubOf(me.uid).addPush(b.endpoint, await sha256Hex(key), now);
-        return json({ ok: true });
+        return json({ ok: true, key });
       }
       if (route === "POST /push/unsubscribe") {
         const endpoint = str((await readBody()).endpoint, 1000);
@@ -189,9 +196,10 @@ export default {
       }
       if (route === "POST /push/pending") {
         // Called by the service worker, which has no login: the subscription key it presents is the credential.
-        const key = str((await readBody()).key, 120);
-        const uid = key?.split(".")[0];
-        if (!key || !uid) return json({ error: "Invalid request." }, 400);
+        const key = str((await readBody()).key, 200);
+        // The signature is checked before any Durable Object is touched, so random callers cannot wake or create objects.
+        const uid = await verifyPushKey(key, env.TRAINING_SECRET);
+        if (!key || !uid) return json({ error: "Unknown subscription." }, 404);
         const items = await hubOf(uid).pending(await sha256Hex(key), now);
         return items ? json({ items }) : json({ error: "Unknown subscription." }, 404);
       }
@@ -409,6 +417,7 @@ export class TableRoom extends DurableObject<Env> {
     if (typeof raw !== "string" || raw.length > MAX_MESSAGE_BYTES) return this.send(ws, { type: "error", message: "Invalid message." });
     try {
       const message = JSON.parse(raw) as ClientMessage;
+      if (typeof message !== "object" || message === null) throw new SyntaxError("not an object");
       if (message.type === "ping") return this.send(ws, { type: "pong" });
       room.handle(who.uid, who.name, message, Date.now());
     } catch (e) {
@@ -581,11 +590,17 @@ export class UserHub extends DurableObject<Env> {
     const uid = request.headers.get("x-uid")!;
     const name = decodeURIComponent(request.headers.get("x-name") ?? "Player");
     await this.identify({ uid, name });
+    // A user needs a handful of tabs, not thousands of connections: the oldest ones are closed.
+    const open = this.ctx.getWebSockets();
+    for (const old of open.slice(0, Math.max(0, open.length - (MAX_HUB_SOCKETS - 1)))) old.close(1008, "Too many connections");
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     this.send(pair[1], { type: "social", state: this.core!.social(Date.now()) });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
+
+  /** The hub socket is one-way (server to browser): anything the client sends is ignored. */
+  webSocketMessage() {}
 
   async webSocketClose(ws: WebSocket, code: number, reason: string) {
     try {
