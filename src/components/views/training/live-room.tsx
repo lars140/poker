@@ -13,6 +13,7 @@ import { VARIANTS } from "@/lib/poker/variants";
 import { summarize, type HandSummary } from "@/lib/poker/view";
 import { navigate } from "@/lib/router";
 import { ApiError } from "@/lib/session";
+import { reportAvatar } from "@/lib/avatar-client";
 import { roomSocketUrl, roomTicket } from "@/lib/training-client";
 import { InviteFriends } from "./friends";
 import { TournamentHud, TournamentResultCard } from "./ranked";
@@ -26,6 +27,7 @@ export function LiveRoom({ roomId }: { roomId: string }) {
   const [chat, setChat] = useState<ChatLine[]>([]);
   const [status, setStatus] = useState<Status>("connecting");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [history, setHistory] = useState<HandSummary[]>([]);
   const [recorded, setRecorded] = useState(0);
   const socket = useRef<WebSocket | null>(null);
@@ -95,6 +97,14 @@ export function LiveRoom({ roomId }: { roomId: string }) {
     };
   }, [roomId]);
 
+  const reportPicture = (uid: string, name: string) => {
+    if (!window.confirm(`Report ${name}'s profile picture as inappropriate?`)) return;
+    reportAvatar(uid).then(
+      () => setNotice("Thanks, the picture was reported. It is hidden automatically once several players report it."),
+      (e) => setError(e instanceof Error ? e.message : "Could not send the report."),
+    );
+  };
+
   const send = (message: ClientMessage) => {
     if (socket.current?.readyState !== WebSocket.OPEN) return setError("Not connected — reconnecting…");
     setError(null);
@@ -152,12 +162,14 @@ export function LiveRoom({ roomId }: { roomId: string }) {
       </div>
 
       {tournament && <TournamentHud t={tournament} />}
+      {notice && <Alert kind="success">{notice}</Alert>}
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="grid min-w-0 gap-3">
           <PokerTable
             view={view} deadline={deadline} turnSeconds={tournament ? 25 : TURN_SECONDS} disconnected={state.disconnected}
             onSit={tournament ? undefined : (seat) => send({ type: "sit", seat })} places={tournament?.places}
+            onReportPicture={reportPicture}
             idleMessage={tournament ? (tournament.finished ? "The tournament is over." : <NextHand at={state.nextHandAt ? state.nextHandAt + skew : null} players={tournament.alive} />) : <NextHand at={state.nextHandAt ? state.nextHandAt + skew : null} players={view.seats.filter((s) => s && !s.sittingOut && s.stack > 0).length} />}
           />
           <ResultBanner view={view} />

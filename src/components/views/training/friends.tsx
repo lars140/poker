@@ -105,7 +105,7 @@ export function FriendsSection() {
               <h3 className="label mb-0">Friend requests</h3>
               {social.incoming.map((r) => (
                 <div key={r.uid} className="row border border-accent/40 bg-accent-dim/40 px-3">
-                  <span className="flex min-w-0 items-center gap-2"><Avatar name={r.name} size={28} /><span className="truncate font-semibold">{r.name}</span></span>
+                  <span className="flex min-w-0 items-center gap-2"><Avatar name={r.name} size={28} uid={r.uid} /><span className="truncate font-semibold">{r.name}</span></span>
                   <span className="flex gap-2">
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => void act.run(async () => { await respondToFriend(r.uid, true); })}><Check size={14} aria-hidden />Accept</button>
                     <button type="button" className="btn btn-sm" onClick={() => void act.run(async () => { await respondToFriend(r.uid, false); })}>Ignore</button>
@@ -119,7 +119,7 @@ export function FriendsSection() {
             {social.friends.length === 0 && <p className="text-sm text-muted">No friends yet. Add someone by their PrimePoker username.</p>}
             {social.friends.map((f) => (
               <div key={f.uid} className="row">
-                <span className="flex min-w-0 items-center gap-2"><Avatar name={f.name} size={28} /><span className="truncate font-semibold">{f.name}</span><OnlineDot online={social.online.includes(f.uid)} /></span>
+                <span className="flex min-w-0 items-center gap-2"><Avatar name={f.name} size={28} uid={f.uid} /><span className="truncate font-semibold">{f.name}</span><OnlineDot online={social.online.includes(f.uid)} /></span>
                 {confirming === f.uid ? (
                   <span className="flex gap-2">
                     <button type="button" className="btn btn-danger btn-sm" onClick={() => void act.run(async () => { await removeFriendById(f.uid); setConfirming(null); })}>Remove</button>
@@ -184,7 +184,7 @@ export function InviteFriends({ roomId }: { roomId: string }) {
       <ul className="grid gap-1">
         {social.friends.map((f) => (
           <li key={f.uid} className="row py-1">
-            <span className="flex min-w-0 items-center gap-2"><Avatar name={f.name} size={24} /><span className="truncate text-sm font-semibold">{f.name}</span><OnlineDot online={social.online.includes(f.uid)} /></span>
+            <span className="flex min-w-0 items-center gap-2"><Avatar name={f.name} size={24} uid={f.uid} /><span className="truncate text-sm font-semibold">{f.name}</span><OnlineDot online={social.online.includes(f.uid)} /></span>
             <button
               type="button" className="btn btn-sm" disabled={sent.has(f.uid)}
               onClick={() => void run(async () => {

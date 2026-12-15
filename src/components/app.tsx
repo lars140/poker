@@ -12,6 +12,7 @@ import { EventsOverview, StatisticsOverview, TournamentsOverview } from "@/compo
 import { BotRoom } from "@/components/views/training/bot-room";
 import { LiveRoom } from "@/components/views/training/live-room";
 import { TrainingLobby } from "@/components/views/training/lobby";
+import { useMyAvatarVersion } from "@/lib/avatar-client";
 import { Link, segmentsOf, usePath } from "@/lib/router";
 import { CalendarDays, ChartColumn, Club, House, LogOut, Settings, Trophy, Users } from "lucide-react";
 import { connect, logout, useSession, type SessionState } from "@/lib/session";
@@ -66,6 +67,7 @@ function Shell({ session }: { session: SessionState }) {
   const clean = path.split("?")[0];
   const query = new URLSearchParams(path.split("?")[1] ?? "");
   const { me, league } = session;
+  const myAvatar = useMyAvatarVersion(me?.id);
 
   return (
     <>
@@ -83,7 +85,7 @@ function Shell({ session }: { session: SessionState }) {
           <div className="ml-auto flex items-center gap-3">
             {me && (
               <Link to="/account" className="flex items-center gap-2 text-sm font-semibold" aria-label="Your account">
-                <Avatar name={me.username} size={32} /><span className="hidden sm:inline">{me.username}</span>
+                <Avatar name={me.username} size={32} uid={myAvatar ? me.id : undefined} version={myAvatar} /><span className="hidden sm:inline">{me.username}</span>
               </Link>
             )}
             <button className="btn btn-sm" type="button" onClick={() => void logout()}><LogOut size={14} aria-hidden />Log out</button>

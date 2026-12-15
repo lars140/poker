@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, History, Spade } from "lucide-react";
+import { ChevronDown, Flag, History, Spade } from "lucide-react";
 import { Avatar } from "@/components/ui";
+import { RankBadge } from "@/components/views/training/ranked";
+import { rankName } from "@/lib/poker/ranked";
 import { HIDDEN, isRed, rankLabel, suitSymbol, type Card } from "@/lib/poker/cards";
 import type { Action, LegalActions } from "@/lib/poker/engine";
 import { ordinal, type Placing } from "@/lib/poker/tournament";
@@ -77,9 +79,10 @@ function TimerRing({ deadline, total, size }: { deadline: number; total: number;
   );
 }
 
-function SeatBox({ seat, view, isHero, deadline, turnSeconds, disconnected, winner, handName, compact, place }: {
+function SeatBox({ seat, view, isHero, deadline, turnSeconds, disconnected, winner, handName, compact, place, onReportPicture }: {
   seat: SeatView; view: TableView; isHero: boolean; deadline: number | null; turnSeconds: number;
   disconnected: boolean; winner: number | null; handName?: string; compact: boolean; place?: number;
+  onReportPicture?: (uid: string, name: string) => void;
 }) {
   const hand = view.hand;
   const turn = !!hand && hand.phase !== "complete" && hand.toAct === seat.index;
@@ -102,14 +105,26 @@ function SeatBox({ seat, view, isHero, deadline, turnSeconds, disconnected, winn
       )}
       <div className="relative">
         <div className="seat-ring" data-turn={turn} data-winner={winner !== null}>
-          <Avatar name={seat.name} size={avatar} />
+          <Avatar name={seat.name} size={avatar} uid={seat.av ? seat.id : undefined} version={seat.av} />
         </div>
         {turn && deadline && <TimerRing deadline={deadline} total={turnSeconds} size={avatar} />}
+        {onReportPicture && (
+          <button
+            type="button" className="absolute -right-1 -top-1 grid size-4 place-items-center rounded-full border border-line bg-background text-muted opacity-60 transition hover:text-warn hover:opacity-100 focus-visible:opacity-100"
+            title="Report this profile picture" aria-label={`Report the profile picture of ${seat.name}`} onClick={() => onReportPicture(seat.id, seat.name)}
+          ><Flag size={9} aria-hidden /></button>
+        )}
       </div>
       <div className={`w-full rounded-lg border px-1.5 py-1 text-center ${turn ? "border-accent/70 bg-accent-dim" : "border-line bg-background/85"}`}>
         <div className="truncate text-[11px] font-semibold sm:text-xs" title={seat.name}>
           {seat.name}{isHero && <span className="text-accent"> (you)</span>}{seat.isBot && <span className="text-muted"> · bot</span>}
         </div>
+        {seat.rank !== undefined && (
+          <div className="flex items-center justify-center gap-1 text-[10px] text-muted" title={`${rankName(seat.rank)} · rating ${seat.rating ?? ""}`}>
+            <RankBadge rank={seat.rank} compact />
+            {seat.rating !== undefined && <span className="font-mono tabular-nums">{seat.rating}</span>}
+          </div>
+        )}
         <div className="font-mono text-[11px] font-semibold tabular-nums text-accent sm:text-xs">{seat.allIn && seat.stack === 0 ? "All-in" : coins(seat.stack)}</div>
       </div>
       {(status || seat.lastAction || handName || winner !== null) && (
@@ -143,9 +158,11 @@ export interface TableProps {
   places?: Placing[];
   /** Rendered in the centre when there is no hand (e.g. "Waiting for players…"). */
   idleMessage?: React.ReactNode;
+  /** Lets a player report another player's profile picture (live tables only). */
+  onReportPicture?: (uid: string, name: string) => void;
 }
 
-export function PokerTable({ view, deadline = null, turnSeconds = 30, disconnected = [], onSit, idleMessage, places }: TableProps) {
+export function PokerTable({ view, deadline = null, turnSeconds = 30, disconnected = [], onSit, idleMessage, places, onReportPicture }: TableProps) {
   const hero = view.viewerSeat;
   const n = view.seats.length;
   const anchor = hero ?? 0;
@@ -194,6 +211,7 @@ export function PokerTable({ view, deadline = null, turnSeconds = 30, disconnect
                   seat={seat} view={view} isHero={i === hero} deadline={deadline} turnSeconds={turnSeconds}
                   disconnected={disconnected.includes(i)} winner={wonBy.has(i) ? wonBy.get(i)! : null}
                   handName={handNames.get(i)} compact={compact} place={places?.find((p) => p.uid === seat.id)?.place}
+                  onReportPicture={i !== hero && seat.av ? onReportPicture : undefined}
                 />
               ) : onSit && hero === null ? (
                 <button type="button" className="btn btn-sm border-dashed" onClick={() => onSit(i)}>Sit here</button>

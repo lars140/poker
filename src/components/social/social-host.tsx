@@ -116,7 +116,7 @@ function InvitePopup({ invite, busy, onJoin, onDecline, onClose }: { invite: Inv
   return (
     <Popup icon={<Bell size={18} aria-hidden />} title={`${invite.from.name} invited you to a table`} onClose={onClose}>
       <div className="flex items-center gap-3">
-        <Avatar name={invite.from.name} size={32} />
+        <Avatar name={invite.from.name} size={32} uid={invite.from.uid} />
         <p className="text-xs text-muted">{variantLabel(invite.variant)} · {invite.roomName}<br />Code <span className="font-mono text-foreground">{invite.code}</span></p>
       </div>
       <div className="flex gap-2">

@@ -2,12 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { Bot, ChevronDown, Crown, Loader2, Swords, Trophy, Users, X } from "lucide-react";
-import { Alert, useAction } from "@/components/ui";
+import { Alert, Avatar, useAction } from "@/components/ui";
+import { rememberMyAvatar } from "@/lib/avatar-client";
 import { MAX_PLAYERS, MIN_PLAYERS, RANKS, RANK_START, rankName, type Change, type LeaderboardRow } from "@/lib/poker/ranked";
 import type { TournamentView } from "@/lib/poker/tournament";
 import { ordinal } from "@/lib/poker/tournament";
 import { VARIANT_LIST, VARIANTS, type VariantId } from "@/lib/poker/variants";
 import { navigate } from "@/lib/router";
+import { useSession } from "@/lib/session";
 import { setQueue, useSocial } from "@/lib/social-store";
 import { getLeaderboard, getRankedProfile, joinRankedQueue, leaveRankedQueue, startTrainingTournament, type RankedProfileResponse } from "@/lib/training-client";
 
@@ -47,6 +49,7 @@ export function RankedSection() {
   const action = useAction();
   const queue = social.queue;
   const now = useNow(1000, !!queue);
+  const meId = useSession().me?.id;
 
   // Load on arrival, when the tab comes back, and again when a queue ends (a match may have changed the ratings).
   const hadQueue = !!queue;
@@ -57,6 +60,7 @@ export function RankedSection() {
         const profile = await getRankedProfile();
         if (!alive) return;
         setData(profile);
+        if (meId) rememberMyAvatar(meId, profile.avatar);
         setLoadError(null);
       } catch (e) {
         if (alive) setLoadError(e instanceof Error ? e.message : "Could not load your ranks.");
@@ -69,7 +73,7 @@ export function RankedSection() {
       alive = false;
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [hadQueue]);
+  }, [hadQueue, meId]);
 
   return (
     <section aria-labelledby="ranked-heading" className="grid gap-4">
@@ -201,7 +205,7 @@ function Leaderboard() {
                   {[...board.top, ...(board.me && board.me.position > board.top.length ? [board.me] : [])].map((r) => (
                     <tr key={r.uid} className={board.me?.uid === r.uid ? "bg-accent-dim/50" : ""}>
                       <td className="font-mono">{r.position}</td>
-                      <td className="font-semibold">{r.name}{board.me?.uid === r.uid && <span className="ml-2 text-xs text-accent">you</span>}</td>
+                      <td className="font-semibold"><span className="flex items-center gap-2"><Avatar name={r.name} size={24} uid={r.av ? r.uid : undefined} version={r.av} />{r.name}{board.me?.uid === r.uid && <span className="text-xs text-accent">you</span>}</span></td>
                       <td><RankBadge rank={r.rank} /></td>
                       <td className="text-right font-mono">{r.rating}</td>
                       <td className="hidden text-right font-mono sm:table-cell">{r.games}</td>

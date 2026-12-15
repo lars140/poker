@@ -3,6 +3,8 @@
 import { useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import { memberOf, userName, type Group } from "@/lib/domain";
+import { API_URL } from "@/lib/config";
+import { avatarPath } from "@/lib/poker/avatar";
 import { Link } from "@/lib/router";
 import { useSession } from "@/lib/session";
 
@@ -19,14 +21,25 @@ export const toLocalInput = (iso?: string) => {
 };
 export const fromLocalInput = (value: string) => (value ? new Date(value).toISOString() : "");
 
-export function Avatar({ name, size = 28 }: { name: string; size?: number }) {
+/**
+ * Round avatar: the profile picture when `uid` is given and the player has one, otherwise the first letter.
+ * `version` is the picture's version when it is known (then the picture is cached for good); a missing picture
+ * quietly falls back to the letter.
+ */
+export function Avatar({ name, size = 28, uid, version }: { name: string; size?: number; uid?: string; version?: string | null }) {
+  const src = uid ? `${API_URL}${avatarPath(uid, version)}` : null;
+  const [failed, setFailed] = useState<string | null>(null);
+  const showImage = src !== null && failed !== src;
   return (
     <span
       aria-hidden
       style={{ width: size, height: size, fontSize: Math.max(11, size * 0.4) }}
-      className="grid shrink-0 place-items-center rounded-full border border-accent/30 bg-accent-dim font-bold uppercase text-accent"
+      className="grid shrink-0 place-items-center overflow-hidden rounded-full border border-accent/30 bg-accent-dim font-bold uppercase text-accent"
     >
-      {name.slice(0, 1)}
+      {showImage ? (
+        // eslint-disable-next-line @next/next/no-img-element -- a tiny user picture from our own API; next/image needs a server
+        <img src={src} alt="" width={size} height={size} loading="lazy" decoding="async" className="h-full w-full object-cover" onError={() => setFailed(src)} />
+      ) : name.slice(0, 1)}
     </span>
   );
 }

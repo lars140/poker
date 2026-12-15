@@ -112,6 +112,8 @@ export function roomSocketUrl(roomId: string, ticket: string) {
 export interface RankedProfileResponse {
   variants: Record<VariantId, RankedStats>;
   queue: QueueState | null;
+  /** The user's own profile picture: its version, and whether it was hidden after reports. */
+  avatar?: { v: string; hidden: boolean } | null;
 }
 
 export const getRankedProfile = () =>
