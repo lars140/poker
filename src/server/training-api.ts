@@ -45,7 +45,10 @@ const FORWARDS = new Set([
   "GET /social", "POST /friends/respond", "POST /friends/remove", "POST /invites", "POST /invites/dismiss",
   "GET /push/key", "POST /push/subscribe", "POST /push/unsubscribe", "POST /rooms/join",
   "GET /ranked/profile", "GET /ranked/leaderboard", "POST /ranked/queue", "POST /ranked/leave", "POST /ranked/training",
+  "POST /ranked/avatar/remove", "POST /ranked/avatar/report",
 ]);
+/** A profile picture is a small JPEG/PNG/WebP made by the browser; the Worker checks the real type again. */
+export const AVATAR_UPLOAD_MAX = 40_000;
 
 /** The part of the Workers Cache API that is used here (caches.default). */
 export interface ListCache {
@@ -106,6 +109,34 @@ export async function handleTraining(
     return env.TRAINING.fetch(new Request(target, request));
   }
 
+  // Profile pictures are shown in <img> tags, which cannot send a login, so they are public (like a name on a leaderboard).
+  // A picture is addressed by player id and a version; with the version in the URL it is cached for good, at the edge and
+  // in the browser, so the Worker is only asked once per picture.
+  if (parts[0] === "avatar" && parts.length === 2 && request.method === "GET") {
+    const uid = parts[1];
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(uid)) return json(404, { error: "Not found." }, {});
+    const asked = url.searchParams.get("v");
+    const version = asked && /^[a-f0-9]{4,16}$/.test(asked) ? asked : null;
+    const key = new Request(`https://training-cache.internal/avatar/${uid}${version ? `?v=${version}` : ""}`);
+    const hit = await cache?.match(key);
+    if (hit) return hit;
+    const anonymous = await signTicket({ uid: "-", name: "-", room: "*", exp: now + TICKET_TTL_MS }, secret);
+    const res = await env.TRAINING.fetch(`https://training/avatar/${uid}`, { headers: { Authorization: `Bearer ${anonymous}` } });
+    const guard = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "Cross-Origin-Resource-Policy": "same-origin" };
+    if (!res.ok) {
+      const none = new Response(null, { status: 404, headers: { ...guard, "Cache-Control": "public, max-age=60" } });
+      if (res.status === 404) await cache?.put(key, none.clone());
+      return none;
+    }
+    const type = res.headers.get("Content-Type") ?? "";
+    if (!["image/jpeg", "image/png", "image/webp"].includes(type)) return json(502, { error: "Bad picture." }, {});
+    // Cached for good only when the version asked for is the version that is served.
+    const current = res.headers.get("X-Avatar-Version") === version;
+    const ok = new Response(await res.arrayBuffer(), { headers: { ...guard, "Content-Type": type, "Cache-Control": current ? "public, max-age=31536000, immutable" : "public, max-age=300" } });
+    await cache?.put(key, ok.clone());
+    return ok;
+  }
+
   // The service worker has no login; it proves itself with the key of its push subscription (checked by the Worker).
   if (parts.length === 2 && parts[0] === "push" && parts[1] === "pending" && request.method === "POST") {
     const text = await request.text();
@@ -125,7 +156,7 @@ export async function handleTraining(
   }
 
   const route = `${request.method} /${parts.join("/")}`;
-  const social = FORWARDS.has(route) || route === "POST /friends/request" || route === "POST /hub/ticket";
+  const social = FORWARDS.has(route) || route === "POST /friends/request" || route === "POST /hub/ticket" || route === "POST /ranked/avatar";
   if (parts[0] !== "rooms" && !social) return json(404, { error: "Not found." }, cors);
   // "join" is a keyword, not a table id.
   const roomId = parts[0] === "rooms" && parts[1] !== "join" ? parts[1] : undefined;
@@ -138,11 +169,18 @@ export async function handleTraining(
   const forward = async (path: string, init: RequestInit) => {
     const res = await env.TRAINING!.fetch(`https://training${path}`, {
       ...init,
-      headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), Authorization: `Bearer ${pass}` },
+      headers: { ...(init.body ? { "Content-Type": typeof init.body === "string" ? "application/json" : "application/octet-stream" } : {}), Authorization: `Bearer ${pass}` },
     });
     return new Response(res.body, { status: res.status, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
   };
 
+  if (route === "POST /ranked/avatar") {
+    const declared = Number(request.headers.get("Content-Length") ?? 0);
+    if (declared > AVATAR_UPLOAD_MAX) return json(413, { error: "That picture is too large." }, cors);
+    const bytes = await request.arrayBuffer();
+    if (bytes.byteLength > AVATAR_UPLOAD_MAX) return json(413, { error: "That picture is too large." }, cors);
+    return forward("/ranked/avatar", { method: "POST", body: bytes });
+  }
   if (route === "POST /hub/ticket") {
     return json(200, { ticket: await signTicket({ uid: me.uid, name: me.name, room: "hub", exp: now + TICKET_TTL_MS }, secret) }, cors);
   }

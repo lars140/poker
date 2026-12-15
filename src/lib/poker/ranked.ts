@@ -208,4 +208,6 @@ export interface LeaderboardRow {
   rating: number;
   games: number;
   wins: number;
+  /** Version of the player's profile picture, if they have one. */
+  av?: string;
 }

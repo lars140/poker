@@ -1,3 +1,4 @@
+import type { PlayerMeta } from "./avatar";
 import { botDecide, thinkingTime } from "./bot";
 import { secureRng, type Rng } from "./cards";
 import {
@@ -40,6 +41,7 @@ export interface RoomSnapshot {
   updatedAt: number;
   tournament?: TournamentState | null;
   botAt?: number | null;
+  meta?: Record<string, PlayerMeta>;
 }
 
 export class Room {
@@ -60,6 +62,8 @@ export class Room {
   tournament: TournamentState | null = null;
   /** When the bot whose turn it is acts (they "think" for a moment like a person). */
   private botAt: number | null = null;
+  /** Rank, rating and picture version of the humans at this table, set by the server when they connect. */
+  meta: Record<string, PlayerMeta> = {};
 
   constructor(public id: string, public name: string, config: TableConfig, now: number, private rng: Rng = secureRng) {
     this.table = createTable(config);
@@ -71,7 +75,7 @@ export class Room {
     Object.assign(room, {
       table: s.table, chat: s.chat, nextChatId: s.nextChatId, turnKey: s.turnKey, deadline: s.deadline,
       nextHandAt: s.nextHandAt, disconnectedAt: s.disconnectedAt, timeouts: s.timeouts, code: s.code ?? null,
-      tournament: s.tournament ?? null, botAt: s.botAt ?? null,
+      tournament: s.tournament ?? null, botAt: s.botAt ?? null, meta: s.meta ?? {},
     });
     return room;
   }
@@ -80,8 +84,40 @@ export class Room {
     return {
       id: this.id, name: this.name, code: this.code, table: this.table, chat: this.chat, nextChatId: this.nextChatId, turnKey: this.turnKey,
       deadline: this.deadline, nextHandAt: this.nextHandAt, disconnectedAt: this.disconnectedAt, timeouts: this.timeouts,
-      updatedAt: this.updatedAt, tournament: this.tournament, botAt: this.botAt,
+      updatedAt: this.updatedAt, tournament: this.tournament, botAt: this.botAt, meta: this.meta,
     };
+  }
+
+  /** Stores what the table shows next to a player. Returns true when something changed (so unchanged data is never rewritten). */
+  setMeta(userId: string, meta: PlayerMeta): boolean {
+    const known = Object.hasOwn(this.meta, userId) ? this.meta[userId] : undefined;
+    if (known && known.rank === meta.rank && known.rating === meta.rating && known.av === meta.av) return false;
+    // A null-prototype-safe write: "__proto__" becomes an ordinary key.
+    Object.defineProperty(this.meta, userId, { value: { ...meta }, enumerable: true, writable: true, configurable: true });
+    return true;
+  }
+
+  /** Seated humans whose rank and picture are not known yet. */
+  missingMeta(): string[] {
+    return this.table.seats.flatMap((s) => (s && !s.isBot && !Object.hasOwn(this.meta, s.id) ? [s.id] : []));
+  }
+
+  /** Makes the next missingMeta() ask for this player again (they just connected: their picture may have changed). */
+  forgetMeta(userId: string) {
+    delete this.meta[userId];
+  }
+
+  /** Drops data of people who no longer sit at the table, so it cannot pile up. Returns true when something was removed. */
+  pruneMeta(): boolean {
+    const seated = new Set(this.table.seats.flatMap((s) => (s && !s.isBot ? [s.id] : [])));
+    let changed = false;
+    for (const id of Object.keys(this.meta)) {
+      if (!seated.has(id)) {
+        delete this.meta[id];
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   // --- tournaments ---------------------------------------------------------------
@@ -210,7 +246,7 @@ export class Room {
   stateFor(userId: string, now: number): Extract<ServerMessage, { type: "state" }> {
     const seat = this.seatOf(userId);
     return {
-      type: "state", view: viewFor(this.table, seat), you: { userId, seat }, serverNow: now,
+      type: "state", view: viewFor(this.table, seat, this.meta), you: { userId, seat }, serverNow: now,
       deadline: this.deadline, nextHandAt: this.nextHandAt, roomName: this.name, code: this.code, tournament: this.tournamentView(),
       disconnected: Object.keys(this.disconnectedAt).flatMap((id) => { const s = this.seatOf(id); return s === null ? [] : [s]; }),
     };

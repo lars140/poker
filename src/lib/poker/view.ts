@@ -1,3 +1,4 @@
+import type { PlayerMeta } from "./avatar";
 import { HIDDEN, type Card } from "./cards";
 import { computePots, legalActions, rulesOf, type HandResult, type LegalActions, type LogEntry, type Pot, type TableConfig, type TableState } from "./engine";
 
@@ -17,6 +18,10 @@ export interface SeatView {
   folded: boolean;
   allIn: boolean;
   lastAction?: string;
+  /** Ranking and picture of a human player (see avatar.ts); absent for bots and in practice tables. */
+  rank?: number;
+  rating?: number;
+  av?: string;
 }
 
 export interface TableView {
@@ -42,7 +47,7 @@ export interface TableView {
   legal: LegalActions | null;
 }
 
-export function viewFor(state: TableState, viewerSeat: number | null): TableView {
+export function viewFor(state: TableState, viewerSeat: number | null, meta?: Record<string, PlayerMeta>): TableView {
   const hand = state.hand;
   return {
     config: state.config,
@@ -50,10 +55,13 @@ export function viewFor(state: TableState, viewerSeat: number | null): TableView
     seats: state.seats.map((s, index) => {
       if (!s) return null;
       const visible = index === viewerSeat || s.revealed;
+      // Own-property lookup only: a player id like "__proto__" must not reach Object.prototype.
+      const m = !s.isBot && meta && Object.hasOwn(meta, s.id) ? meta[s.id] : undefined;
       return {
         index, id: s.id, name: s.name, stack: s.stack, isBot: s.isBot, sittingOut: s.sittingOut, inHand: s.inHand,
         cards: visible ? s.cards : s.cards.map(() => HIDDEN),
         bet: s.bet, folded: s.folded, allIn: s.allIn, lastAction: s.lastAction,
+        ...(m ? { rank: m.rank, rating: m.rating, av: m.av } : {}),
       };
     }),
     hand: hand && {

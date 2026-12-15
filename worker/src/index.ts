@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { AVATAR_HIDE_REPORTS, AVATAR_MAX_BYTES, detectImage, type AvatarType, type PlayerMeta } from "../../src/lib/poker/avatar";
 import { secureRng } from "../../src/lib/poker/cards";
 import { CODE_ALPHABET, CODE_LENGTH, normalizeCode, PVP_BLINDS, type ClientMessage, type HubMessage, type Person, type RoomSummary, type ServerMessage } from "../../src/lib/poker/protocol";
 import { applyTournament, applyTraining, MIN_PLAYERS, newProfile, rankInfo, type Change, type RankProfile } from "../../src/lib/poker/ranked";
@@ -135,10 +136,35 @@ export default {
       const route = `${request.method} /${parts.join("/")}`;
       const hubOf = (uid: string) => env.HUB.get(env.HUB.idFromName(uid)) as unknown as UserHub;
 
+      const ranked = env.RANKED.get(env.RANKED.idFromName("ranked"));
+
+      // --- profile pictures: anyone with a pass may look at them ---
+      if (route === `GET /avatar/${parts[1]}` && parts.length === 2) {
+        if (!/^[A-Za-z0-9-]{1,64}$/.test(parts[1])) return json({ error: "Not found." }, 404);
+        const picture = await ranked.avatarOf(parts[1]);
+        if (!picture) return json({ error: "No picture." }, 404);
+        return new Response(picture.bytes, { headers: { "Content-Type": picture.type, "X-Avatar-Version": picture.v, "Cache-Control": "no-store" } });
+      }
+
       // --- ranked ladder ---
       if (first === "ranked") {
-        const ranked = env.RANKED.get(env.RANKED.idFromName("ranked"));
         const variantOf = (v: unknown) => (isVariantId(v) ? v : null);
+        if (route === "POST /ranked/avatar") {
+          if (Number(request.headers.get("Content-Length") ?? 0) > AVATAR_MAX_BYTES) return json({ error: "That picture is too large." }, 413);
+          const bytes = await request.arrayBuffer();
+          return json({ v: await ranked.setAvatar(me.uid, bytes, now) });
+        }
+        if (route === "POST /ranked/avatar/remove") {
+          await ranked.removeAvatar(me.uid);
+          return json({ ok: true });
+        }
+        if (route === "POST /ranked/avatar/report") {
+          const uid = str((await readBody()).uid);
+          if (!uid) return json({ error: "Invalid request." }, 400);
+          assertUid(uid);
+          await ranked.reportAvatar(me.uid, uid);
+          return json({ ok: true });
+        }
         if (route === "GET /ranked/profile") return json(await ranked.profiles(me.uid, now));
         if (route === "GET /ranked/leaderboard") {
           const variant = variantOf(url.searchParams.get("variant"));
@@ -451,6 +477,7 @@ export class TableRoom extends DurableObject<Env> {
     const room = await this.load();
     if (!room) return new Response("Table not found", { status: 404 });
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket", { status: 426 });
+    room.forgetMeta(request.headers.get("x-uid")!); // refreshed below: their picture or rank may have changed since they last sat here
     if (this.ctx.getWebSockets().length >= MAX_SOCKETS_PER_ROOM) return new Response("Table is full of spectators", { status: 503 });
 
     const uid = request.headers.get("x-uid")!;
@@ -538,10 +565,24 @@ export class TableRoom extends DurableObject<Env> {
     }
   }
 
+  /** Asks the ranking service for rank, rating and picture of seated players it has not seen yet (one call for all of them). */
+  private async refreshMeta(room: Room) {
+    room.pruneMeta();
+    const missing = room.missingMeta();
+    if (!missing.length) return;
+    try {
+      const found = await this.env.RANKED.get(this.env.RANKED.idFromName("ranked")).meta(missing, room.table.config.variant);
+      for (const id of missing) room.setMeta(id, Object.hasOwn(found, id) ? found[id] : {});
+    } catch (e) {
+      console.error("Could not load player ranks", e); // the table works without them; they are asked for again next time
+    }
+  }
+
   /** Persists, schedules the next timer, pushes personalised state to everybody and updates the lobby. */
   private async afterChange(room: Room) {
     const now = Date.now();
     await this.report(room);
+    await this.refreshMeta(room);
     const chat = room.drainChat();
     for (const ws of this.ctx.getWebSockets()) {
       const who = ws.deserializeAttachment() as Attachment | null;
@@ -733,12 +774,18 @@ interface StoredProfile extends RankProfile {
   name: string;
 }
 const profileKey = (variant: VariantId, uid: string) => `p:${variant}:${uid}`;
+const avatarKey = (uid: string) => `a:${uid}`;
+const avatarMetaKey = (uid: string) => `av:${uid}`;
+const SAFE_ID = /^[A-Za-z0-9-]{1,64}$/;
+/** The picture itself and, separately, what is known about it (so that lists never read the image bytes). */
+interface StoredPicture { bytes: ArrayBuffer; type: AvatarType }
+interface AvatarMeta { v: string; hidden: boolean; reports: string[] }
 const userError = (message: string) => new Error(`${SOCIAL_MARK} ${message}`);
 const VARIANT_IDS = Object.keys(VARIANTS) as VariantId[];
 
 export class Ranked extends DurableObject<Env> {
   private book: QueueBook | null = null;
-  private board = new Map<string, { at: number; rows: StoredProfile[] }>();
+  private board = new Map<string, { at: number; rows: StoredProfile[]; av: Map<string, string> }>();
 
   private async loadBook() {
     this.book ??= new QueueBook(await this.ctx.storage.get<SavedQueue>("queues"));
@@ -768,20 +815,83 @@ export class Ranked extends DurableObject<Env> {
     const rows = await Promise.all(VARIANT_IDS.map((v) => this.getProfile(v, uid, "Player", now)));
     const book = await this.loadBook();
     const queued = book.where(uid)[0] as VariantId | undefined;
+    const picture = await this.ctx.storage.get<AvatarMeta>(avatarMetaKey(uid));
     return {
+      avatar: picture ? { v: picture.v, hidden: picture.hidden } : null,
       variants: Object.fromEntries(VARIANT_IDS.map((v, i) => [v, { ...rankInfo(rows[i]), games: rows[i].games, wins: rows[i].wins, podiums: rows[i].podiums, bestRank: rows[i].bestRank, lastDelta: Math.round(rows[i].lastDelta), shield: rows[i].shield }])),
       queue: queued ? book.state(queued) : null,
     };
+  }
+
+  /** Rank, rating and picture version of up to 10 players in one variant: what a table shows next to a name. */
+  async meta(uids: string[], variant: VariantId): Promise<Record<string, PlayerMeta>> {
+    const ids = [...new Set(uids)].filter((u) => typeof u === "string" && SAFE_ID.test(u)).slice(0, 10);
+    const [profiles, pictures] = await Promise.all([
+      this.ctx.storage.get<StoredProfile>(ids.map((u) => profileKey(variant, u))),
+      this.ctx.storage.get<AvatarMeta>(ids.map(avatarMetaKey)),
+    ]);
+    const out: Record<string, PlayerMeta> = {};
+    for (const id of ids) {
+      const p = profiles.get(profileKey(variant, id));
+      const a = pictures.get(avatarMetaKey(id));
+      // A player without games yet is rank 1 ("Training") at the starting rating.
+      const start = newProfile();
+      Object.defineProperty(out, id, { value: { rank: p?.rank ?? start.rank, rating: Math.round(p?.rating ?? start.rating), ...(a && !a.hidden ? { av: a.v } : {}) }, enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
+
+  // --- profile pictures ---
+
+  private lastUpload = new Map<string, number>();
+
+  async setAvatar(uid: string, bytes: ArrayBuffer, now: number): Promise<string> {
+    if (bytes.byteLength > AVATAR_MAX_BYTES) throw userError("That picture is too large.");
+    const type = detectImage(new Uint8Array(bytes));
+    if (!type) throw userError("Please choose a JPEG, PNG or WebP picture.");
+    if (now - (this.lastUpload.get(uid) ?? 0) < 5_000) throw userError("Please wait a few seconds before changing your picture again.");
+    if (this.lastUpload.size > 500) this.lastUpload.clear();
+    this.lastUpload.set(uid, now);
+    const v = Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, "0")).join("");
+    await this.ctx.storage.put({
+      [avatarKey(uid)]: { bytes, type } satisfies StoredPicture,
+      [avatarMetaKey(uid)]: { v, hidden: false, reports: [] } satisfies AvatarMeta,
+    });
+    return v;
+  }
+
+  async avatarOf(uid: string): Promise<{ bytes: ArrayBuffer; type: AvatarType; v: string } | null> {
+    const meta = await this.ctx.storage.get<AvatarMeta>(avatarMetaKey(uid));
+    if (!meta || meta.hidden) return null;
+    const picture = await this.ctx.storage.get<StoredPicture>(avatarKey(uid));
+    return picture ? { bytes: picture.bytes, type: picture.type, v: meta.v } : null;
+  }
+
+  async removeAvatar(uid: string) {
+    await this.ctx.storage.delete([avatarKey(uid), avatarMetaKey(uid)]);
+  }
+
+  /** Reports a picture. Several different players are needed to hide it, so one person cannot silence another. */
+  async reportAvatar(reporter: string, uid: string) {
+    if (reporter === uid) return;
+    const meta = await this.ctx.storage.get<AvatarMeta>(avatarMetaKey(uid));
+    if (!meta || meta.hidden || meta.reports.includes(reporter)) return;
+    const reports = [...meta.reports, reporter].slice(-20);
+    await this.ctx.storage.put(avatarMetaKey(uid), { ...meta, reports, hidden: reports.length >= AVATAR_HIDE_REPORTS } satisfies AvatarMeta);
   }
 
   async leaderboard(variant: VariantId, uid: string, now: number) {
     let cached = this.board.get(variant);
     if (!cached || now - cached.at > 15_000) {
       const all = await this.ctx.storage.list<StoredProfile>({ prefix: `p:${variant}:` });
-      cached = { at: now, rows: [...all.values()].filter((p) => p.games > 0).sort((a, b) => b.rating - a.rating || b.wins - a.wins) };
+      const rows = [...all.values()].filter((p) => p.games > 0).sort((a, b) => b.rating - a.rating || b.wins - a.wins);
+      const top = rows.slice(0, 20).map((p) => p.uid);
+      const pictures = await this.ctx.storage.get<AvatarMeta>(top.map(avatarMetaKey));
+      const av = new Map(top.flatMap((u) => { const a = pictures.get(avatarMetaKey(u)); return a && !a.hidden ? [[u, a.v] as const] : []; }));
+      cached = { at: now, rows, av };
       this.board.set(variant, cached);
     }
-    const view = (p: StoredProfile, i: number) => ({ position: i + 1, uid: p.uid, name: p.name, rank: p.rank, rating: Math.round(p.rating), games: p.games, wins: p.wins });
+    const view = (p: StoredProfile, i: number) => ({ position: i + 1, uid: p.uid, name: p.name, rank: p.rank, rating: Math.round(p.rating), games: p.games, wins: p.wins, av: cached!.av.get(p.uid) });
     const mineAt = cached.rows.findIndex((p) => p.uid === uid);
     return { top: cached.rows.slice(0, 20).map(view), me: mineAt >= 0 ? view(cached.rows[mineAt], mineAt) : null, players: cached.rows.length };
   }

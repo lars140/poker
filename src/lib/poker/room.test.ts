@@ -149,4 +149,30 @@ describe("live room", () => {
     expect(copy.deadline).toBe(room.deadline);
     expect(copy.nextWakeup()).toBe(room.nextWakeup());
   });
+
+  it("shows rank, rating and picture of seated humans to everybody, and nothing for strangers", () => {
+    const room = seated(["a", "b"]);
+    expect(room.missingMeta().sort()).toEqual(["a", "b"]);
+    expect(room.setMeta("a", { rank: 3, rating: 1120, av: "ab12cd34ef" })).toBe(true);
+    expect(room.setMeta("a", { rank: 3, rating: 1120, av: "ab12cd34ef" })).toBe(false); // unchanged: nothing to save
+    room.setMeta("b", {});
+    room.setMeta("outsider", { rank: 9, rating: 1900 });
+    const seen = room.stateFor("b", 0).view.seats;
+    expect(seen[0]).toMatchObject({ id: "a", rank: 3, rating: 1120, av: "ab12cd34ef" });
+    expect(JSON.stringify(seen)).not.toContain("1900"); // somebody who is not seated is not shown
+    expect(room.missingMeta()).toEqual([]);
+    expect(room.pruneMeta()).toBe(true); // "outsider" is dropped
+    expect(Object.keys(room.meta).sort()).toEqual(["a", "b"]);
+    room.forgetMeta("a");
+    expect(room.missingMeta()).toEqual(["a"]);
+  });
+
+  it("keeps player data across a restore and survives hostile ids", () => {
+    const room = make();
+    room.handle("__proto__", "Mallory", { type: "sit" }, 0);
+    room.setMeta("__proto__", { rank: 2, rating: 1010 });
+    const back = Room.restore(JSON.parse(JSON.stringify(room.snapshot())));
+    expect(({} as Record<string, unknown>).rank).toBeUndefined();
+    expect(back.stateFor("__proto__", 0).view.seats[0]).toMatchObject({ rank: 2, rating: 1010 });
+  });
 });
