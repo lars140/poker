@@ -1,4 +1,5 @@
 import type { Action } from "./engine";
+import type { TournamentView } from "./tournament";
 import type { VariantId } from "./variants";
 import type { TableView } from "./view";
 
@@ -105,6 +106,8 @@ export type ServerMessage =
       roomName: string;
       /** Code others can use to join this table. */
       code: string | null;
+      /** Present for ranked/training tournaments. */
+      tournament: TournamentView | null;
     }
   | { type: "chat"; lines: ChatLine[] }
   | { type: "error"; message: string }

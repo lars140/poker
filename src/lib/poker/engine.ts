@@ -9,6 +9,8 @@ export interface TableConfig {
   maxSeats: number;
   smallBlind: number;
   bigBlind: number;
+  /** Tournament table: nobody can sit out, everybody with chips is dealt in. */
+  tournament?: boolean;
 }
 
 export interface Seat {
@@ -32,6 +34,8 @@ export interface Seat {
   lastLevel: number | null;
   /** Cards shown at showdown. */
   revealed: boolean;
+  /** Chips at the start of the current hand, before antes and blinds (decides tournament places for simultaneous busts). */
+  startStack?: number;
   lastAction?: string;
 }
 
@@ -172,7 +176,16 @@ export function setStack(state: TableState, seatIndex: number, stack: number): T
 
 /** Seats that would be dealt into the next hand. */
 export const eligibleSeats = (state: TableState) =>
-  state.seats.flatMap((s, i) => (s && !s.sittingOut && s.stack > 0 ? [i] : []));
+  state.seats.flatMap((s, i) => (s && (!s.sittingOut || state.config.tournament) && !s.id.startsWith("left:") && s.stack > 0 ? [i] : []));
+
+/** Changes the blinds between hands (tournament levels). */
+export function setBlinds(state: TableState, smallBlind: number, bigBlind: number): TableState {
+  if (handInProgress(state)) throw new PokerError("Blinds can only change between hands.");
+  const next = clone(state);
+  next.config.smallBlind = smallBlind;
+  next.config.bigBlind = bigBlind;
+  return next;
+}
 
 export const canStartHand = (state: TableState) =>
   (!state.hand || state.hand.phase === "complete") && eligibleSeats(state).length >= 2;
@@ -224,6 +237,7 @@ export function startHand(state: TableState, rng: Rng = secureRng): TableState {
     if (!s) return;
     Object.assign(s, emptyHandFields());
     s.inHand = players.includes(i);
+    s.startStack = s.stack;
   });
 
   const inHand = (s: Seat) => s.inHand;
